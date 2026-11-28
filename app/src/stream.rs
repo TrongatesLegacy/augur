@@ -473,6 +473,11 @@ fn compare_at_bell(shared: &Shared, conn: &rusqlite::Connection, p: &Prediction,
     }
     let site = stats_of(side);
     let agreed = site == r.stats;
+    // one lock, let go before the record: locking it again in the same statement waits on itself for ever
+    let (latency, height) = {
+        let st = shared.stream.lock().unwrap();
+        (st.view.latency, st.view.height)
+    };
     let _ = stream::record(
         conn,
         r.call_id,
@@ -486,8 +491,8 @@ fn compare_at_bell(shared: &Shared, conn: &rusqlite::Connection, p: &Prediction,
             } else {
                 format!("the stream showed {}, the site {}", stream::stats_text(r.stats), stream::stats_text(site))
             },
-            latency: shared.stream.lock().unwrap().view.latency,
-            height: shared.stream.lock().unwrap().view.height,
+            latency,
+            height,
             shot: None,
         },
     );

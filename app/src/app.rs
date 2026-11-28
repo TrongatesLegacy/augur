@@ -95,6 +95,45 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Nothing running yet: no tray, nothing armed, the live loop's heartbeat starting now.
+    pub(crate) fn new(dir: PathBuf, settings: AppSettings, sync: SyncState, learned: Option<learn::Learned>, first_run: bool) -> Self {
+        Shared {
+            settings: Mutex::new(settings),
+            dir,
+            live: Mutex::new(LiveView::default()),
+            backfill: Mutex::new(Progress::default()),
+            bets: Mutex::new(Progress::default()),
+            bets_now: AtomicBool::new(false),
+            backtest: Mutex::new(None),
+            learned: Mutex::new(learned),
+            learn_now: AtomicBool::new(false),
+            rosters: Mutex::new(HashMap::new()),
+            own: Mutex::new(OwnBox::default()),
+            busy: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            sync: Mutex::new(sync),
+            others: Mutex::new(vec![]),
+            sync_now: AtomicBool::new(false),
+            setup_wait: AtomicBool::new(first_run),
+            update: Mutex::new(Default::default()),
+            pending: Mutex::new(Default::default()),
+            tray: Mutex::new(None),
+            tray_rect: Mutex::new(None),
+            auto: Mutex::new(Default::default()),
+            armed: AtomicBool::new(false),
+            cancel: Mutex::new(false),
+            chat_shown: AtomicBool::new(false),
+            auto_check: AtomicBool::new(false),
+            chat_channel: Mutex::new(String::new()),
+            kick: Mutex::new(Default::default()),
+            arm_item: Mutex::new(None),
+            zoom: Mutex::new(1.0),
+            beat: Mutex::new((Instant::now(), "starting".into())),
+            loop_gen: AtomicU64::new(0),
+            stream: Mutex::new(Default::default()),
+        }
+    }
+
     pub(crate) fn db(&self) -> Result<rusqlite::Connection, String> {
         db::open(&settings::db_path(&self.dir)).map_err(|e| e.to_string())
     }
@@ -1163,41 +1202,7 @@ pub fn run() {
         sync_state.name = crate::sync::default_name();
     }
     let learned = db::open(&settings::db_path(&dir)).ok().and_then(|c| learn::load(&c));
-    let shared = Arc::new(Shared {
-        settings: Mutex::new(AppSettings::load(&dir)),
-        dir,
-        live: Mutex::new(LiveView::default()),
-        backfill: Mutex::new(Progress::default()),
-        bets: Mutex::new(Progress::default()),
-        bets_now: AtomicBool::new(false),
-        backtest: Mutex::new(None),
-        learned: Mutex::new(learned),
-        learn_now: AtomicBool::new(false),
-        rosters: Mutex::new(HashMap::new()),
-        own: Mutex::new(OwnBox::default()),
-        busy: AtomicBool::new(false),
-        stop: AtomicBool::new(false),
-        sync: Mutex::new(sync_state),
-        others: Mutex::new(vec![]),
-        sync_now: AtomicBool::new(false),
-        setup_wait: AtomicBool::new(first_run),
-        update: Mutex::new(Default::default()),
-        pending: Mutex::new(Default::default()),
-        tray: Mutex::new(None),
-        tray_rect: Mutex::new(None),
-        auto: Mutex::new(Default::default()),
-        armed: AtomicBool::new(false),
-        cancel: Mutex::new(false),
-        chat_shown: AtomicBool::new(false),
-        auto_check: AtomicBool::new(false),
-        chat_channel: Mutex::new(String::new()),
-        kick: Mutex::new(Default::default()),
-        arm_item: Mutex::new(None),
-        zoom: Mutex::new(1.0),
-        beat: Mutex::new((Instant::now(), "starting".into())),
-        loop_gen: AtomicU64::new(0),
-        stream: Mutex::new(Default::default()),
-    });
+    let shared = Arc::new(Shared::new(dir.clone(), AppSettings::load(&dir), sync_state, learned, first_run));
     tauri::Builder::default()
         // one Augur per computer: two copies importing the same calls file at once once stored a call twice. Opening
         // it again opens the one that's running. First, so a second copy stops before anything else starts.

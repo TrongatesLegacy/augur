@@ -708,3 +708,48 @@ pub fn stream_shot(shared: tauri::State<'_, Arc<Shared>>, name: String) -> Resul
     let jpeg = stream::frame(&conn, &name).map_err(|e| e.to_string())?.ok_or("not kept here")?;
     Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+
+    use super::*;
+    use augur_engine::{model, predict, seed};
+
+    /// The check at the bell finishes, records how the read did and marks it compared. It once locked the stream's
+    /// state twice in one statement and waited on itself for ever, freezing the app after every hidden side read.
+    #[test]
+    fn the_check_at_the_bell_finishes() {
+        let state = seed::state("state-leaflit-wumpo.json");
+        let opts =
+            predict::Options { lookups: false, db_path: PathBuf::from("/nonexistent"), settings: model::Settings::default(), stream: None };
+        let mut p = predict::predict(&state, &opts).expect("a call on the seed's fight");
+        // the bell has rung: the hidden side's stats are on the site now
+        p.home.stats_from = "shown".into();
+        let key = duel_key(&p);
+
+        let dir = std::env::temp_dir().join(format!("augur-bell-{}", std::process::id()));
+        let shared = Arc::new(Shared::new(dir, Default::default(), Default::default(), None, false));
+        let conn = db::open_memory().unwrap();
+        let call_id = db::add_call(&conn, &p.to_call()).unwrap();
+        {
+            let mut st = shared.stream.lock().unwrap();
+            st.view.latency = Some(1.5);
+            st.view.height = Some(1080);
+            st.reading = Some(Reading { key: key.clone(), side: "home".into(), stats: stats_of(&p.home), call_id, compared: false });
+        }
+
+        let (done, finished) = mpsc::channel();
+        let s = shared.clone();
+        std::thread::spawn(move || {
+            compare_at_bell(&s, &conn, &p, &key);
+            let _ = done.send(stream::of_call(&conn, call_id).unwrap());
+        });
+        let reads = finished.recv_timeout(Duration::from_secs(10)).expect("the check at the bell locked up");
+        assert_eq!(reads.len(), 1, "{reads:?}");
+        assert_eq!(reads[0].outcome, stream::AGREED);
+        assert_eq!((reads[0].latency, reads[0].height), (Some(1.5), Some(1080)));
+        assert!(shared.stream.lock().unwrap().reading.as_ref().is_some_and(|r| r.compared));
+    }
+}

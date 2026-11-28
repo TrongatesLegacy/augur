@@ -50,6 +50,8 @@ pub struct StreamView {
     /// the fights with hidden stats in a row it couldn't read, and the warning once that's `MISSES_TO_WARN`
     pub misses: u32,
     pub warning: Option<String>,
+    /// the frame kept with this fight's read or check (`stream_shot`), while Live shows it
+    pub shot: Option<String>,
 }
 
 /// The reader's state, in `Shared`.
@@ -310,7 +312,7 @@ fn read_frame(
                             detail: String::new(),
                             latency: f.latency,
                             height: f.height,
-                            shot,
+                            shot: shot.clone(),
                         },
                     );
                     let mut st = shared.stream.lock().unwrap();
@@ -322,6 +324,7 @@ fn read_frame(
                         v.message = format!("Read the {side} side's stats off the stream: {}", stream::stats_text(*stats));
                         (v.side, v.stats) = (Some(side.into()), Some(*stats));
                         (v.misses, v.warning) = (0, None);
+                        v.shot = shot;
                     });
                     return;
                 }
@@ -377,7 +380,7 @@ fn check_frame(app: &AppHandle, shared: &Shared, conn: &rusqlite::Connection, p:
                             detail: detail.clone(),
                             latency: f.latency,
                             height: f.height,
-                            shot,
+                            shot: shot.clone(),
                         },
                     );
                     let mut st = shared.stream.lock().unwrap();
@@ -392,6 +395,7 @@ fn check_frame(app: &AppHandle, shared: &Shared, conn: &rusqlite::Connection, p:
                             format!("The reader misread this fight: {detail}")
                         };
                         (v.side, v.stats) = (None, None);
+                        v.shot = shot;
                     });
                     return;
                 }
@@ -692,6 +696,10 @@ fn set_view(app: &AppHandle, shared: &Shared, f: impl FnOnce(&mut StreamView)) {
         let mut st = shared.stream.lock().unwrap();
         let before = st.view.clone();
         f(&mut st.view);
+        // a frame belongs to its read or check: gone once the reader moves on (a new fight, watching again)
+        if !["read", "checked", "misread"].contains(&st.view.status.as_str()) {
+            st.view.shot = None;
+        }
         if format!("{before:?}") == format!("{:?}", st.view) {
             return;
         }

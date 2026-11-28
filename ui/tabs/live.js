@@ -3,6 +3,7 @@
 // of the breakdown's How it went), the head to head, what's next and the chat line.
 import { besideCopy, column, wireColumn } from '../lib/auto.js';
 import { headline, tape, waterfall } from '../lib/callparts.js';
+import { streamChip, viewReads, wireShots } from '../lib/shots.js';
 import { moments, projectedGap, wireWorm, worm } from '../lib/worm.js';
 import { copyText } from '../lib/clipboard.js';
 import { esc, feedProblem, fmt, pct, short } from '../lib/format.js';
@@ -156,7 +157,10 @@ export function render(app) {
   // with auto betting on, a column on the right: its status and the stream's chat
   const auto = state.auto?.enabled ? state.auto : null;
   const wrap = (body) => (auto ? `<div class="lwrap grow"><div class="lmain">${body}</div>${column(auto)}</div>` : body);
-  const done = () => auto && wireColumn(app, () => render(app));
+  const done = () => {
+    if (auto) wireColumn(app, () => render(app));
+    wireShots(main);
+  };
   const p = live?.prediction;
   // the live loop stalled this session: fights went uncalled, said beside the status until Augur restarts
   const stalled = live?.stalled ? `<div class="pill ml warn" title="${esc(live.stalled)}"><span class="dot bad"></span>Missed calls</div>` : '';
@@ -220,7 +224,7 @@ export function render(app) {
   main.innerHTML =
     header(`Live · ${esc(p.title || 'PalDuels')}`, status) +
     wrap(d
-      ? headline(d, { ...bet(p, live.stake, command, auto), chance: p.prob, bars: auto?.bars }).replace('class="stage cstage', 'class="stage cstage lhead') +
+      ? headline(d, { ...bet(p, live.stake, command, auto), chance: p.prob, bars: auto?.bars, stream: streamChip(viewReads(state.auto?.stream)) }).replace('class="stage cstage', 'class="stage cstage lhead') +
         `<div class="cgrid lgrid grow">
           <div class="stackc">${live.fight ? fightPanel(live, p) : hpRace(p)}${headToHead(p)}</div>
           <div class="stackc">${waterfall(d, '')}${chat}</div>

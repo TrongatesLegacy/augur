@@ -326,11 +326,12 @@ pub fn fixture_data() -> Value {
         window: Some((128, 61)),
         stream: crate::stream::StreamView {
             status: "read".into(),
-            message: "Read the away side's stats off the stream: 5072/661/677".into(),
-            side: Some("away".into()),
-            stats: Some([5072, 661, 677]),
+            message: "Read the home side's stats off the stream: 6389/734/763".into(),
+            side: Some("home".into()),
+            stats: Some([6389, 734, 763]),
             height: Some(1080),
             latency: Some(1.6),
+            shot: Some("3-read.jpg".into()),
             ..Default::default()
         },
         // a hidden-stats bar a hair over the call's chance, so Live shows the chance to a tenth (inside its ring)
@@ -613,11 +614,12 @@ const MAIN_DRIVER: &str = r#"
       .map((el) => `${el.tagName.toLowerCase()}.${[...el.classList].join('.')} (${el.clientWidth}px, needs ${el.scrollWidth}px): ${el.textContent.trim().replace(/\s+/g, ' ').slice(0, 50)}`);
   if (!window.augur) window.__errors.push('the page never started (a module failed to load)');
   else {
-    for (const tab of only ? [only] : ['live', 'liveedge', 'history', 'call', 'bets', 'pals', 'players', 'playersfew', 'you', 'titles', 'titlesone', 'mypals', 'mypalsone', 'mypalssend', 'mypalsroll', 'mypalsbusy', 'mypalskept', 'model', 'settings', 'staking', 'ownmodel', 'sync', 'changelog', 'updates', 'offair', 'liveauto', 'autobet', 'betsauto', 'livefight']) {
+    for (const tab of only ? [only] : ['live', 'liveedge', 'history', 'call', 'bets', 'pals', 'players', 'playersfew', 'you', 'titles', 'titlesone', 'mypals', 'mypalsone', 'mypalssend', 'mypalsroll', 'mypalsbusy', 'mypalskept', 'model', 'settings', 'staking', 'ownmodel', 'sync', 'changelog', 'updates', 'offair', 'liveauto', 'autobet', 'betsauto', 'livefight', 'liveframe']) {
       // "liveauto" is Live with auto betting armed and counting down, signed in to Kick; "autobet" is its Settings
-      // page; "betsauto" is Your bets once Augur has auto bet
+      // page; "betsauto" is Your bets once Augur has auto bet; "liveframe" is "liveauto" with the stream's frame up
+      // (last: it leaves the frame up for its screenshot)
       DATA.auto_off ||= DATA.auto_view;
-      const autoOn = ['liveauto', 'autobet'].includes(tab);
+      const autoOn = ['liveauto', 'autobet', 'liveframe'].includes(tab);
       DATA.auto_view = autoOn ? { ...DATA.auto_on, countdown_until: Date.now() + 9000 } : DATA.auto_off;
       window.augur.state.auto = DATA.auto_view;
       if (tab === 'autobet') DATA.get_settings = { ...DATA.get_settings, auto_bet: { ...DATA.get_settings.auto_bet, enabled: true, channel: 'the-stream', test_mode: false } };
@@ -666,8 +668,35 @@ const MAIN_DRIVER: &str = r#"
       } else window.augur.state.live = DATA.live;
       window.augur.state.settingsPage = ['staking', 'sync', 'updates', 'autobet'].includes(tab) ? tab : tab === 'ownmodel' ? 'model' : tab === 'changelog' ? 'updates' : 'general';
       // "welcome" is the fresh install's overlay, over Live
-      await window.augur.show(['bets', 'call', 'betsauto'].includes(tab) ? 'history' : ['staking', 'sync', 'changelog', 'updates', 'ownmodel', 'autobet'].includes(tab) ? 'settings' : ['welcome', 'offair', 'liveedge', 'liveauto', 'livefight'].includes(tab) ? 'live' : ['titles', 'titlesone'].includes(tab) || tab.startsWith('mypals') ? 'you' : tab === 'playersfew' ? 'players' : tab);
+      await window.augur.show(['bets', 'call', 'betsauto'].includes(tab) ? 'history' : ['staking', 'sync', 'changelog', 'updates', 'ownmodel', 'autobet'].includes(tab) ? 'settings' : ['welcome', 'offair', 'liveedge', 'liveauto', 'livefight', 'liveframe'].includes(tab) ? 'live' : ['titles', 'titlesone'].includes(tab) || tab.startsWith('mypals') ? 'you' : tab === 'playersfew' ? 'players' : tab);
       await sleep(300);
+      // the stream's frame on Live: the headline's "stream ✓" and the stream line's chip each show it on hover (the
+      // line's to the left of the column, clear of the player and chat drawn over the page), and a redraw keeps it up
+      if (tab === 'liveframe') {
+        const hover = async (el) => {
+          const r = el.getBoundingClientRect();
+          dispatchEvent(new MouseEvent('mousemove', { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+          el.dispatchEvent(new MouseEvent('mouseenter'));
+          await sleep(200);
+        };
+        const head = document.querySelector('#main .stage .sr[data-shot]');
+        const line = document.querySelector('#main .kstr [data-shot]');
+        const f = (out.frame = { head: head?.innerText || '', line: line?.innerText || '' });
+        if (head && line) {
+          await hover(head);
+          f.headPop = !!document.querySelector('.shotpop img');
+          head.dispatchEvent(new MouseEvent('mouseleave'));
+          await hover(line);
+          const pop = document.querySelector('.shotpop');
+          const [b, col] = [pop?.getBoundingClientRect(), document.querySelector('.kcol').getBoundingClientRect()];
+          f.linePop = !!pop?.querySelector('img');
+          f.said = pop?.innerText || '';
+          f.leftOfColumn = !!b && b.right <= col.left && b.left >= 0 && b.bottom <= innerHeight;
+          await window.augur.show('live');
+          await sleep(200);
+          f.kept = document.querySelectorAll('.shotpop').length === 1 && !!document.querySelector('.shotpop img');
+        }
+      }
       // the page and every box in it that scrolls (its panel's title, and how much it holds against what shows)
       const scrolling = () =>
         [...document.querySelectorAll('#main, #main *')]
@@ -1019,7 +1048,7 @@ fn render_at(port: u16, name: &str, shot: Option<(&Path, &str)>, (w, h): (u32, u
             .arg("--lang=en-GB") // dates read the same on every machine ("11 Nov")
             .arg(format!("--user-data-dir={}", dir.join("profile").display()))
             // every page in one run, each with its clicks and waits
-            .arg("--virtual-time-budget=20000");
+            .arg("--virtual-time-budget=30000");
     };
     let mut c = Command::new(&chrome);
     base(&mut c);
@@ -1214,6 +1243,16 @@ fn every_tab_renders_headless() {
         "Live with auto betting armed: the countdown with Cancel beside the call: {}",
         text("liveauto")
     );
+    let f = &r["frame"];
+    let head = f["head"].as_str().unwrap_or("").to_lowercase();
+    assert!(
+        head.contains("stream") && head.contains('✓') && f["line"].as_str().unwrap_or("").to_lowercase() == "read",
+        "Live shows the stream's read in its headline and on the stream line: {f}"
+    );
+    assert!(f["headPop"] == json!(true) && f["linePop"] == json!(true), "hovering either shows the frame: {f}");
+    assert!(f["said"].as_str().unwrap_or("").contains("6389/734/763"), "with what it read under it: {f}");
+    assert!(f["leftOfColumn"] == json!(true), "the stream line's frame opens left of the column, clear of the player: {f}");
+    assert!(f["kept"] == json!(true), "Live redrawing keeps the frame up while it's hovered: {f}");
     assert!(
         text("autobet").contains("signed in as player-01")
             && text("autobet").contains("test mode")
@@ -1643,6 +1682,7 @@ fn every_tab_renders_headless() {
             "autobet",
             "betsauto",
             "livefight",
+            "liveframe",
         ] {
             render(port, tab, Some((&folder, tab)));
         }

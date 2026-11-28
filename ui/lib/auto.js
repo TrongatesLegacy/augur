@@ -2,6 +2,7 @@
 // countdown's Cancel), placing that chat over its spot, and how History says which bets Augur placed.
 import { invoke } from './bridge.js';
 import { ago, esc, fmt } from './format.js';
+import { shotAttrs } from './shots.js';
 
 // an auto bet's status (autobet::AutoBet), as History and Live say it
 export const AUTO_STATUS = {
@@ -70,15 +71,18 @@ function streamLine(v) {
   if (v.status === 'checking') return `<div class="kstr" title="${esc(v.message)}"><span class="ast gold">Checking</span><span>the reader on this fight</span>${behind}</div>`;
   if (v.status === 'checked' || v.status === 'misread') {
     const ok = v.status === 'checked';
-    return `<div class="kstr" title="${esc(v.message)}"><span class="ast ${ok ? 'ok' : 'bad'}">${ok ? 'Checked' : 'Misread'}</span><span>${ok ? 'both sides read right' : 'a side read wrong'}</span>${behind}</div>`;
+    return `<div class="kstr" ${v.shot ? '' : `title="${esc(v.message)}"`}>${tag(v, ok ? 'ok' : 'bad', ok ? 'Checked' : 'Misread')}<span>${ok ? 'both sides read right' : 'a side read wrong'}</span>${behind}</div>`;
   }
   const side = v.side ? `${esc(v.side)} side` : 'the hidden side';
   if (v.status === 'read' && v.stats) {
     const nums = v.stats.map((n) => `<b>${fmt(n)}</b>`).join('<i>/</i>');
-    return `<div class="kstr" title="${esc(v.message)}"><span class="ast ok">Read</span><span>${side} ${nums}</span>${behind}</div>`;
+    return `<div class="kstr" ${v.shot ? '' : `title="${esc(v.message)}"`}>${tag(v, 'ok', 'Read')}<span>${side} ${nums}</span>${behind}</div>`;
   }
   return `<div class="kstr" title="${esc(v.message)}"><span class="ast gold">Watching</span><span>for the ${side}’s stats</span>${behind}</div>`;
 }
+
+// the chip on the stream line: with a frame kept, hovering shows it beside the chip and a click opens it full size
+const tag = (v, tone, word) => `<span class="ast ${tone}${v.shot ? ' has' : ''}" ${v.shot ? shotAttrs(v.shot, v.message) : ''}>${word}</span>`;
 
 // The webviews' spot on Live: the page's CSS pixels, which the app scales by the window's zoom. None when it's not
 // on the page.

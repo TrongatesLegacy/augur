@@ -2,7 +2,10 @@
 
 Augur is in beta, so versions start with 0. Every update raises the last number (0.1.0 → 0.1.1 → 0.1.2 …). The middle number only goes up for a big milestone. Version 1.0 will be the first finished release.
 
-## 0.1.39 (current)
+## 0.1.40 (current)
+- Live shows the stream's frame on hover, and the breakdown's "stream ✓" in its headline
+
+## 0.1.39
 - A long "can't bet" on Live's auto bet panel wraps cleanly
 - The app no longer freezes after reading a hidden side off the stream
 

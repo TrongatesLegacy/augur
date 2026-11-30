@@ -287,6 +287,8 @@ fn read_frame(
 ) {
     let shown_key = if side == "home" { "away" } else { "home" };
     let shown = stats_of(if side == "home" { &p.away } else { &p.home });
+    // the call's own guess at the hidden side, to catch a misread before it's used
+    let guess = stats_of(if side == "home" { &p.home } else { &p.away });
     let (why, shot, latency, height) = match frame {
         Err(e) => (format!("no picture from the stream ({e})"), None, None, None),
         Ok(f) => {
@@ -297,6 +299,10 @@ fn read_frame(
                     format!("the {shown_key} side read differently from the site ({}), so not this fight's panel", words(read))
                 }
                 Check::Unreadable { read } => format!("the {side} side's numbers didn't all read ({})", words(read)),
+                Check::Read { stats } if stream::implausible(*stats, guess).is_some() => {
+                    let why = stream::implausible(*stats, guess).unwrap_or_default();
+                    format!("the {side} side read as {}, which can't be right: {why}", stream::stats_text(*stats))
+                }
                 Check::Read { stats } => {
                     let at = p.seen_at.max(now_ms());
                     let call_id = shared.stream.lock().unwrap().attempt.as_ref().map(|a| a.call_id).unwrap_or(0);

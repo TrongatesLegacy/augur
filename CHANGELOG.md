@@ -2,7 +2,10 @@
 
 Augur is in beta, so versions start with 0. Every update raises the last number (0.1.0 → 0.1.1 → 0.1.2 …). The middle number only goes up for a big milestone. Version 1.0 will be the first finished release.
 
-## 0.1.40 (current)
+## 0.1.41 (current)
+- Stream reads that can't be right are skipped, the self-tuning stops flipping and syncs its log, and auto bet's daily credits rise to 200,000
+
+## 0.1.40
 - Live shows the stream's frame on hover, and the breakdown's "stream ✓" in its headline
 
 ## 0.1.39

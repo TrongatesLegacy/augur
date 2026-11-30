@@ -54,6 +54,12 @@ impl AutoBetSettings {
     }
 }
 
+/// The credits a day auto bet stakes at most, by default: 40 bets (the bets-a-day limit) at the 5,000 max, so the
+/// count decides first. It was 100,000 until auto bet staked 91,500 on 29 Nov 2026, about 18 bets at the max.
+pub const MAX_CREDITS_PER_DAY: u64 = 200_000;
+/// The default before that: a copy still at it hasn't chosen it, so it moves to the new one (`settings::load`).
+pub const OLD_MAX_CREDITS_PER_DAY: u64 = 100_000;
+
 impl Default for AutoBetSettings {
     fn default() -> Self {
         AutoBetSettings {
@@ -62,7 +68,7 @@ impl Default for AutoBetSettings {
             test_mode: true,
             min_chance: 0.65,
             max_bets_per_day: 40,
-            max_credits_per_day: 100_000,
+            max_credits_per_day: MAX_CREDITS_PER_DAY,
             // the guess runs about 8 points high (calls at 80%+ fell from 89% to 81% once the stats showed), so the bar
             // sits 10 above the usual minimum
             hidden_stats_from: Some(0.75),
@@ -630,7 +636,8 @@ mod tests {
         );
         assert_eq!(sat_out("Augur still said sit it out", Ended::NextFight), "Augur still said sit it out when the next fight came up");
         assert!(skip(Moment { today: (40, 0), ..moment() }), "bets a day");
-        assert!(skip(Moment { today: (3, 98_000), ..moment() }), "credits a day");
+        assert!(skip(Moment { today: (3, 198_000), ..moment() }), "credits a day");
+        assert!(!skip(Moment { today: (19, 95_000), ..moment() }), "29 Nov's 91,500 is well inside the day's credits");
     }
 
     #[test]

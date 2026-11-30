@@ -1,6 +1,6 @@
 //! The app's settings, kept as JSON next to the database, and where everything lives.
 
-use augur_engine::autobet::AutoBetSettings;
+use augur_engine::autobet::{self, AutoBetSettings};
 use augur_engine::model::Settings as ModelSettings;
 use augur_engine::stake::StakeSettings;
 use serde::{Deserialize, Serialize};
@@ -108,7 +108,13 @@ impl AppSettings {
     }
 
     pub fn load(dir: &Path) -> Self {
-        std::fs::read_to_string(dir.join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut s: Self =
+            std::fs::read_to_string(dir.join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        // a copy at the old default never chose it: it gets the new one (the change syncs to the other computers)
+        if s.auto_bet.max_credits_per_day == autobet::OLD_MAX_CREDITS_PER_DAY {
+            s.auto_bet.max_credits_per_day = autobet::MAX_CREDITS_PER_DAY;
+        }
+        s
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -132,5 +138,19 @@ mod tests {
         let upside_down = AppSettings { poll_secs: 8, poll_max_secs: Some(3), ..Default::default() };
         assert_eq!(upside_down.poll_wait(0.7).as_secs(), 8, "a max under the min is the min");
         assert_eq!(AppSettings { poll_secs: 0, ..Default::default() }.poll_wait(0.0).as_secs(), 2, "never faster than 2s");
+    }
+
+    #[test]
+    fn the_old_daily_credits_default_moves_to_the_new_one() {
+        let dir = std::env::temp_dir().join(format!("augur-settings-{}", std::process::id()));
+        let at = |credits: u64| {
+            let mut s = AppSettings::default();
+            s.auto_bet.max_credits_per_day = credits;
+            s.save(&dir).unwrap();
+            AppSettings::load(&dir).auto_bet.max_credits_per_day
+        };
+        assert_eq!(at(autobet::OLD_MAX_CREDITS_PER_DAY), autobet::MAX_CREDITS_PER_DAY);
+        assert_eq!(at(60_000), 60_000, "a limit someone chose stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -123,6 +123,30 @@ pub fn check_both(panel: Option<&Panel>, home: [u32; 3], away: [u32; 3]) -> Both
     }
 }
 
+/// How far a read may be from the call's own guess at the hidden side (its owner's box, or base stats at an average
+/// roll) before it's taken for a misread. Guesses have been within about 1.35× of the reads; a dropped digit is 10×.
+pub const READ_SPREAD: f64 = 2.0;
+/// Level 70 stats real pals have: HP, Attack, Defence (the lowest and highest Augur has seen, with room to spare).
+pub const STAT_RANGE: [(u32, u32); 3] = [(2_000, 20_000), (150, 2_500), (200, 3_500)];
+
+/// Why a hidden side's read can't be right (None when it can): outside what pals reach, or far from the call's guess
+/// (`guess`, zero where there's none). A misread used as the hidden side's stats makes a near-certain call that auto bet
+/// stakes in full, so a doubtful read waits for the next frame instead. On 28 Nov a check read 4393 HP as 4.
+pub fn implausible(read: [u32; 3], guess: [u32; 3]) -> Option<String> {
+    const NAMES: [&str; 3] = ["HP", "Attack", "Defence"];
+    for i in 0..3 {
+        let (v, (lo, hi)) = (read[i], STAT_RANGE[i]);
+        if v < lo || v > hi {
+            return Some(format!("{} {v} is outside what pals have ({lo}–{hi})", NAMES[i]));
+        }
+        let g = f64::from(guess[i]);
+        if g > 0.0 && !(g / READ_SPREAD..=g * READ_SPREAD).contains(&f64::from(v)) {
+            return Some(format!("{} {v} is too far from the guess of {}", NAMES[i], guess[i]));
+        }
+    }
+    None
+}
+
 /// What a read means for the hidden side's stats, in the call's words ("6270/464/797").
 pub fn stats_text(s: [u32; 3]) -> String {
     format!("{}/{}/{}", s[0], s[1], s[2])
@@ -757,6 +781,16 @@ mod tests {
         assert_eq!(check(None, ("home", [1, 2, 3])), Check::NoPanel);
         let half = Panel { home: some([6270, 464, 797]), away: [Some(5072), None, Some(677)] };
         assert_eq!(check(Some(&half), ("home", [6270, 464, 797])), Check::Unreadable { read: half.away });
+    }
+
+    #[test]
+    fn a_read_far_from_what_pals_have_is_a_misread() {
+        assert_eq!(implausible([5072, 661, 677], [6270, 600, 700]), None);
+        assert_eq!(implausible([5072, 661, 677], [0, 0, 0]), None, "no guess: the range alone");
+        // the 28 Nov misread: a dropped digit
+        assert!(implausible([4, 423, 595], [0, 0, 0]).unwrap().contains("HP 4 is outside"));
+        assert!(implausible([4393, 42, 595], [4400, 420, 600]).unwrap().contains("Attack 42"));
+        assert!(implausible([4393, 1800, 595], [4400, 420, 600]).unwrap().contains("too far from the guess of 420"));
     }
 
     #[test]

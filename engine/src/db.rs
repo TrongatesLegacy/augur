@@ -985,6 +985,8 @@ pub fn merge_from_as(conn: &Connection, other: &Path, theirs: &str, me: &str) ->
     let (gained, bets) = crate::calls::merge_backup(conn, &store, before, (theirs, me))?;
     m.filled += gained;
     m.auto_bets = bets;
+    // what the other computer's self-tuning changed, so each computer's Model tab has the whole story
+    crate::learn::merge_changes(conn, &crate::learn::changes(&store))?;
     Ok(m)
 }
 

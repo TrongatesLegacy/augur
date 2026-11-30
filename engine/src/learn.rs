@@ -18,8 +18,11 @@ const MARGIN_LIVE: f64 = 0.005;
 pub const MIN_CALLS: usize = 60;
 /// Calls with a cooldown passive on one side needed before cooldowns learn.
 pub const MIN_COOLDOWN_CALLS: usize = 15;
-/// Changes kept in the log.
-const LOG_LEN: usize = 30;
+/// Changes kept in the log. 30 covered only five days by 29 Nov.
+const LOG_LEN: usize = 200;
+/// The same change logged by two computers within this long of each other is one change (each learns on its own,
+/// from the same synced calls).
+const SAME_CHANGE_MS: u64 = 30 * 60 * 1000;
 /// The settings that learn from every real call, gradually: each moves from its starting point toward what the calls
 /// fit best by calls / (calls + this). A few calls barely move it; 60 take it halfway
 pub const GRADUAL_PRIOR: usize = 60;
@@ -131,8 +134,22 @@ fn is_gradual(key: &str) -> bool {
     GRADUAL.contains(&key)
 }
 
-/// A gradual setting: the value that fits every call best, taken calls / (calls + GRADUAL_PRIOR) of the way from its
-/// starting point, in steps of 0.05 (so it doesn't wander on each result). Records on real calls start at the past
+/// How far a gradual setting moves at a time. It stays where the last run left it until its target is a whole step
+/// away: rounding alone sent SPECIES_LIVE 0.95 ↔ 1.0 and HIT_WEIGHT 0.2 ↔ 0.25 on nearly every result of 24-29 Nov,
+/// each for about 0.0003 of log loss, re-calling the fight that was up and filling the change log.
+const GRADUAL_STEP: f64 = 0.05;
+
+/// A gradual setting: `gradual`'s target, or where the `last` run left it while the target is within a step of that.
+fn gradual_from(key: &str, calls: &[CallRecord], s: &Settings, last: &Settings) -> f64 {
+    let target = gradual(key, calls, s);
+    match last.get(key) {
+        Some(was) if (target - was).abs() < GRADUAL_STEP - 1e-9 => was,
+        _ => (target / GRADUAL_STEP).round() * GRADUAL_STEP,
+    }
+}
+
+/// A gradual setting's target: the value that fits every call best, taken calls / (calls + GRADUAL_PRIOR) of the way
+/// from its starting point (not rounded). Records on real calls start at the past
 /// duels' species weight; hit size starts at 0, since past duels saw no gain from it (on 14 Nov 0.5 took their log
 /// loss 0.661 -> 0.675, while the 87 real calls went 0.548 -> 0.536 and both halves of them agreed).
 fn gradual(key: &str, calls: &[CallRecord], s: &Settings) -> f64 {
@@ -144,8 +161,7 @@ fn gradual(key: &str, calls: &[CallRecord], s: &Settings) -> f64 {
     let steps = (top * 20.0).round() as u32;
     let best = (0..=steps).map(|i| f64::from(i) * 0.05).min_by(|a, b| loss(*a).total_cmp(&loss(*b))).unwrap_or(prior);
     let n = calls.len() as f64;
-    let v = prior + (best - prior) * n / (n + GRADUAL_PRIOR as f64);
-    (v * 20.0).round() / 20.0
+    prior + (best - prior) * n / (n + GRADUAL_PRIOR as f64)
 }
 
 /// Re-fit every setting from where it starts (`Settings::default()`) on all the evidence there is, and report what
@@ -153,7 +169,8 @@ fn gradual(key: &str, calls: &[CallRecord], s: &Settings) -> f64 {
 /// a learner that builds on its last run tests each small move against much the same held-back calls, and the ones
 /// that win by chance pile up. Replayed call by call over the 108 real calls of 13-15 Nov, that drifted to steeper
 /// stats and a pal-rank weight and did worse than never learning (log loss 0.615 against 0.579), while starting
-/// afresh each time did as well (0.581, two more right). Two computers with the same evidence also learn the same.
+/// afresh each time did as well (0.581, two more right). Two computers with the same evidence also learn the same (to
+/// within a step of the gradual settings, which stay where each computer's last run left them).
 pub fn learn(conn: &Connection, last: &Settings, now_ms: u64) -> R<Learned> {
     let past = history::past_duels(conn)?;
     let calls: Vec<CallRecord> = db::settled_all(conn)?.into_iter().filter(|c| c.fighters.is_some() && c.species_rec.is_some()).collect();
@@ -215,7 +232,7 @@ pub fn learn_on(past: &[PastDuel], calls: &[CallRecord], start: &Settings, last:
     }
     if !calls.is_empty() {
         for key in GRADUAL {
-            out = out.with(key, gradual(key, calls, &out));
+            out = out.with(key, gradual_from(key, calls, &out, last));
         }
     }
 
@@ -279,6 +296,26 @@ pub fn save(conn: &Connection, l: &Learned) -> R<()> {
     db::meta_set(conn, "learned_changes", &serde_json::to_string(&log).unwrap_or_default())?;
     db::meta_set(conn, "learned_model", &serde_json::to_string(l).unwrap_or_default())?;
     Ok(())
+}
+
+/// Adds another store's logged changes (another computer's, from its snapshot or a backup) to this one's, leaving out
+/// ones already here, and returns how many came in.
+pub fn merge_changes(conn: &Connection, theirs: &[Change]) -> R<usize> {
+    let mut log = changes(conn);
+    let fresh: Vec<Change> = theirs
+        .iter()
+        .filter(|t| !log.iter().any(|c| c.key == t.key && c.from == t.from && c.to == t.to && c.at_ms.abs_diff(t.at_ms) <= SAME_CHANGE_MS))
+        .cloned()
+        .collect();
+    if fresh.is_empty() {
+        return Ok(0);
+    }
+    let n = fresh.len();
+    log.extend(fresh);
+    log.sort_by_key(|c| std::cmp::Reverse(c.at_ms));
+    log.truncate(LOG_LEN);
+    db::meta_set(conn, "learned_changes", &serde_json::to_string(&log).unwrap_or_default())?;
+    Ok(n)
 }
 
 /// Whether there's new evidence since the last run: a newly settled call, or 25 more past duels (or no run yet).
@@ -479,5 +516,47 @@ mod tests {
         let k = l.knobs.iter().find(|k| k.key == "TYPE_BONUS").unwrap();
         assert_eq!(k.was, 1.25);
         assert_eq!(k.status, if k.value == k.was { "held" } else { "changed" });
+    }
+
+    /// A gradual setting stays where the last run left it while its target is within a step of that, so it doesn't
+    /// flip between neighbouring steps on each result; a target a step or more away still moves it.
+    #[test]
+    fn a_gradual_setting_moves_only_a_whole_step() {
+        let pal = |hit: f64| Fighter {
+            skills: vec![Move { name: "m".into(), el: "neutral".into(), power: 100.0, lv: 1, hit }],
+            ..fighter(&["neutral"], "neutral")
+        };
+        // under MIN_CALLS, so only the gradual settings learn and the target is the one the run works out
+        let calls: Vec<CallRecord> = (0..40i64).map(|i| call(i, pal(1.5), pal(0.7), [[0.0; 2]; 2], i % 5 != 0)).collect();
+        let start = Settings::default();
+        let target = gradual("HIT_WEIGHT", &calls, &start);
+        let snapped = (target / GRADUAL_STEP).round() * GRADUAL_STEP;
+        let fresh = learn_on(&[], &calls, &start, &start, 1).settings.hit_weight;
+        assert!((fresh - snapped).abs() < 1e-9, "from the start it moves to the target's step: {fresh} against {target}");
+        // last run a little off the target (as rounding leaves it): it stays
+        let near = if snapped > target { snapped - GRADUAL_STEP } else { snapped + GRADUAL_STEP };
+        assert!((near - target).abs() < GRADUAL_STEP);
+        let last = start.with("HIT_WEIGHT", near);
+        let l = learn_on(&[], &calls, &start, &last, 1);
+        assert_eq!(l.settings.hit_weight, near, "within a step of the target: held");
+        assert_eq!(l.knobs.iter().find(|k| k.key == "HIT_WEIGHT").unwrap().status, "held");
+        // last run far from it: it moves
+        let far = learn_on(&[], &calls, &start, &start.with("HIT_WEIGHT", 0.0), 1).settings.hit_weight;
+        assert!((far - snapped).abs() < 1e-9, "{far}");
+    }
+
+    /// Another computer's changes come into the log once, newest first; the same change it made at about the same
+    /// time as this one is one change.
+    #[test]
+    fn another_computers_changes_merge_into_the_log() {
+        let conn = db::open_memory().unwrap();
+        let change = |at_ms: u64, from: f64, to: f64| Change { at_ms, key: "HIT_WEIGHT".into(), from, to, loss: (0.6, 0.59), n: 100 };
+        let mine = vec![change(5_000_000, 0.2, 0.25)];
+        db::meta_set(&conn, "learned_changes", &serde_json::to_string(&mine).unwrap()).unwrap();
+        let theirs = vec![change(9_000_000, 0.25, 0.3), change(5_000_000 + 60_000, 0.2, 0.25), change(1_000, 0.0, 0.2)];
+        assert_eq!(merge_changes(&conn, &theirs).unwrap(), 2, "their copy of the 0.2 → 0.25 change is the same one");
+        let log = changes(&conn);
+        assert_eq!(log.iter().map(|c| c.at_ms).collect::<Vec<_>>(), [9_000_000, 5_000_000, 1_000]);
+        assert_eq!(merge_changes(&conn, &theirs).unwrap(), 0, "merging again adds nothing");
     }
 }

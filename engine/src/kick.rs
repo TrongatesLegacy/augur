@@ -1,4 +1,5 @@
-//! Kick, read only: a channel's chat settings and its latest chat lines, for auto betting. Sending isn't here: the app
+//! Kick, read only: a channel's chat settings and its chat lines (the latest from its history, or the live
+//! connection's frames as the chat page heard them), for auto betting. Sending isn't here: the app
 //! types into the channel's chat on screen, signed in to Kick, so nothing here ever needs a login.
 
 use serde::{Deserialize, Serialize};
@@ -79,25 +80,51 @@ pub fn parse_channel(body: &str) -> Result<Channel> {
 pub fn parse_history(body: &str) -> Result<Vec<Line>> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| Error::Parse(format!("the Kick chat: {e}")))?;
     let Some(msgs) = v["data"]["messages"].as_array() else { return Err(Error::Parse("the Kick chat: no messages".into())) };
-    let mut out: Vec<Line> = msgs
-        .iter()
-        .filter_map(|m| {
-            // a reply's metadata is a JSON string holding the line it answers
-            let meta: serde_json::Value = m["metadata"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-            let original = &meta["original_message"];
-            Some(Line {
-                id: m["id"].as_str()?.to_string(),
-                at: iso_ms(m["created_at"].as_str()?)?,
-                user: m["sender"]["username"].as_str()?.to_lowercase(),
-                content: m["content"].as_str().unwrap_or_default().to_string(),
-                reply_to: original["id"].as_str().map(str::to_string),
-                reply_to_user: original["sender"]["username"].as_str().map(str::to_lowercase),
-                reply_to_content: original["content"].as_str().map(str::to_string),
-            })
+    let mut out: Vec<Line> = msgs.iter().filter_map(parse_message).collect();
+    out.sort_by_key(|l| l.at);
+    Ok(out)
+}
+
+/// The chat lines in frames of Kick's live connection, as the chat page heard them (one JSON frame a line; a busy
+/// chat's come several to a websocket message). Anything but a chat message is passed over.
+pub fn parse_frames(text: &str) -> Vec<Line> {
+    let mut out: Vec<Line> = text
+        .lines()
+        .filter_map(|l| {
+            let frame: serde_json::Value = serde_json::from_str(l).ok()?;
+            let data = &frame["push"]["pub"]["data"];
+            // older events are named App\Events\ChatMessageEvent, newer ones without the App\Events
+            if !data["event"].as_str()?.ends_with("ChatMessageEvent") {
+                return None;
+            }
+            match &data["data"] {
+                serde_json::Value::String(s) => parse_message(&serde_json::from_str(s).ok()?),
+                m => parse_message(m),
+            }
         })
         .collect();
     out.sort_by_key(|l| l.at);
-    Ok(out)
+    out
+}
+
+/// One chat message, from the history or the live connection. A reply's metadata is a JSON string in the history
+/// and an object live; who it answers is `original_sender` (older replies had it in `original_message.sender`).
+fn parse_message(m: &serde_json::Value) -> Option<Line> {
+    let meta: serde_json::Value = match &m["metadata"] {
+        serde_json::Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
+        v => v.clone(),
+    };
+    let original = &meta["original_message"];
+    let to_user = meta["original_sender"]["username"].as_str().or_else(|| original["sender"]["username"].as_str());
+    Some(Line {
+        id: m["id"].as_str()?.to_string(),
+        at: iso_ms(m["created_at"].as_str()?)?,
+        user: m["sender"]["username"].as_str()?.to_lowercase(),
+        content: m["content"].as_str().unwrap_or_default().to_string(),
+        reply_to: original["id"].as_str().map(str::to_string),
+        reply_to_user: to_user.map(str::to_lowercase),
+        reply_to_content: original["content"].as_str().map(str::to_string),
+    })
 }
 
 /// A bet command and its side ("home" or "away"): `!h`, `!a`, `!home 100`, `!a all`. Anything after the amount, or a
@@ -159,13 +186,30 @@ mod tests {
     #[test]
     fn reads_the_chat_oldest_first_with_replies() {
         let lines = parse_history(&page("kick-history.json")).unwrap();
-        assert_eq!(lines.len(), 6);
+        assert_eq!(lines.len(), 8);
         assert!(lines.windows(2).all(|w| w[0].at <= w[1].at), "oldest first");
         let bet = lines.iter().find(|l| l.content == "!h 2300").unwrap();
         assert_eq!((bet.user.as_str(), bet.at), ("player-01", iso_ms("2026-11-16T15:27:37Z").unwrap()));
         let reply = lines.iter().find(|l| l.reply_to.as_deref() == Some(bet.id.as_str())).unwrap();
         assert_eq!((reply.user.as_str(), reply.reply_to_user.as_deref()), ("the-bot", Some("player-01")));
         assert!(reply.content.starts_with("2300 on HOME"));
+        // Kick's reply as it is now: who it answers beside the line, not in it
+        let time = lines.iter().find(|l| l.reply_to_content.as_deref() == Some("!t u")).unwrap();
+        assert_eq!(time.reply_to_user.as_deref(), Some("player-01"));
+        let a = lines.iter().find(|l| l.reply_to_content.as_deref() == Some("!a")).unwrap();
+        assert_eq!(a.reply_to_user.as_deref(), Some("player-02"));
+    }
+
+    #[test]
+    fn reads_the_live_chat_frames() {
+        let lines = parse_frames(&page("kick-frames.txt"));
+        assert_eq!(lines.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["f1", "f2", "f3", "f4"], "chat lines only, oldest first");
+        let answer = &lines[3];
+        assert_eq!(
+            (answer.user.as_str(), answer.reply_to.as_deref(), answer.reply_to_user.as_deref(), answer.reply_to_content.as_deref()),
+            ("the-bot", Some("f3"), Some("player-01"), Some("!t u"))
+        );
+        assert_eq!(lines[0].at, iso_ms("2026-11-16T15:30:00Z").unwrap());
     }
 
     #[test]

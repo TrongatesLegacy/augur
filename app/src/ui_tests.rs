@@ -324,6 +324,7 @@ pub fn fixture_data() -> Value {
         command: stake.command.clone(),
         today: (3, 7_400),
         window: Some((128, 61)),
+        time_record: (32, 18),
         stream: crate::stream::StreamView {
             status: "read".into(),
             message: "Read the home side's stats off the stream: 6389/734/763".into(),
@@ -614,15 +615,15 @@ const MAIN_DRIVER: &str = r#"
       .map((el) => `${el.tagName.toLowerCase()}.${[...el.classList].join('.')} (${el.clientWidth}px, needs ${el.scrollWidth}px): ${el.textContent.trim().replace(/\s+/g, ' ').slice(0, 50)}`);
   if (!window.augur) window.__errors.push('the page never started (a module failed to load)');
   else {
-    for (const tab of only ? [only] : ['live', 'liveedge', 'history', 'call', 'bets', 'pals', 'players', 'playersfew', 'you', 'titles', 'titlesone', 'mypals', 'mypalsone', 'mypalssend', 'mypalsroll', 'mypalsbusy', 'mypalskept', 'model', 'settings', 'staking', 'ownmodel', 'sync', 'changelog', 'updates', 'offair', 'liveauto', 'autobet', 'betsauto', 'livefight', 'liveframe']) {
+    for (const tab of only ? [only] : ['live', 'liveedge', 'history', 'call', 'bets', 'pals', 'players', 'playersfew', 'you', 'titles', 'titlesone', 'mypals', 'mypalsone', 'mypalssend', 'mypalsroll', 'mypalsbusy', 'mypalskept', 'model', 'settings', 'staking', 'ownmodel', 'sync', 'changelog', 'updates', 'offair', 'liveauto', 'autobet', 'timecall', 'betsauto', 'livefight', 'liveframe']) {
       // "liveauto" is Live with auto betting armed and counting down, signed in to Kick; "autobet" is its Settings
       // page; "betsauto" is Your bets once Augur has auto bet; "liveframe" is "liveauto" with the stream's frame up
       // (last: it leaves the frame up for its screenshot)
       DATA.auto_off ||= DATA.auto_view;
-      const autoOn = ['liveauto', 'autobet', 'liveframe'].includes(tab);
+      const autoOn = ['liveauto', 'autobet', 'timecall', 'liveframe'].includes(tab);
       DATA.auto_view = autoOn ? { ...DATA.auto_on, countdown_until: Date.now() + 9000 } : DATA.auto_off;
       window.augur.state.auto = DATA.auto_view;
-      if (tab === 'autobet') DATA.get_settings = { ...DATA.get_settings, auto_bet: { ...DATA.get_settings.auto_bet, enabled: true, channel: 'the-stream', test_mode: false } };
+      if (tab === 'autobet' || tab === 'timecall') DATA.get_settings = { ...DATA.get_settings, auto_bet: { ...DATA.get_settings.auto_bet, enabled: true, channel: 'the-stream', test_mode: false } };
       DATA.bets_plain ||= DATA.bets_view;
       DATA.bets_view = tab === 'betsauto' ? DATA.bets_view_auto : DATA.bets_plain;
       // "playersfew" is Players with only 4 pals in the box: room enough to stack the cards' rolls
@@ -666,9 +667,9 @@ const MAIN_DRIVER: &str = r#"
         const upto = hits[Math.floor((hits.length * 2) / 3)].t;
         window.augur.state.live = { ...DATA.live, live: true, fight: { hits: hits.filter((h) => h.t <= upto), secs: upto + 1 } };
       } else window.augur.state.live = DATA.live;
-      window.augur.state.settingsPage = ['staking', 'sync', 'updates', 'autobet'].includes(tab) ? tab : tab === 'ownmodel' ? 'model' : tab === 'changelog' ? 'updates' : 'general';
+      window.augur.state.settingsPage = ['staking', 'sync', 'updates', 'autobet', 'timecall'].includes(tab) ? tab : tab === 'ownmodel' ? 'model' : tab === 'changelog' ? 'updates' : 'general';
       // "welcome" is the fresh install's overlay, over Live
-      await window.augur.show(['bets', 'call', 'betsauto'].includes(tab) ? 'history' : ['staking', 'sync', 'changelog', 'updates', 'ownmodel', 'autobet'].includes(tab) ? 'settings' : ['welcome', 'offair', 'liveedge', 'liveauto', 'livefight', 'liveframe'].includes(tab) ? 'live' : ['titles', 'titlesone'].includes(tab) || tab.startsWith('mypals') ? 'you' : tab === 'playersfew' ? 'players' : tab);
+      await window.augur.show(['bets', 'call', 'betsauto'].includes(tab) ? 'history' : ['staking', 'sync', 'changelog', 'updates', 'ownmodel', 'autobet', 'timecall'].includes(tab) ? 'settings' : ['welcome', 'offair', 'liveedge', 'liveauto', 'livefight', 'liveframe'].includes(tab) ? 'live' : ['titles', 'titlesone'].includes(tab) || tab.startsWith('mypals') ? 'you' : tab === 'playersfew' ? 'players' : tab);
       await sleep(300);
       // the stream's frame on Live: the headline's "stream ✓" and the stream line's chip each show it on hover (the
       // line's to the left of the column, clear of the player and chat drawn over the page), and a redraw keeps it up
@@ -1262,6 +1263,13 @@ fn every_tab_renders_headless() {
         text("autobet")
     );
     assert!(
+        text("timecall").contains("32 under, 18 over, so augur decides under")
+            && text("timecall").contains("pool-share bets too")
+            && text("timecall").contains("wait if kick can’t say"),
+        "Settings › Time call: {}",
+        text("timecall")
+    );
+    assert!(
         text("betsauto").contains("auto\n") || text("betsauto").contains("auto ×2"),
         "Your bets says which Augur placed: {}",
         text("betsauto")
@@ -1680,6 +1688,7 @@ fn every_tab_renders_headless() {
             "offair",
             "liveauto",
             "autobet",
+            "timecall",
             "betsauto",
             "livefight",
             "liveframe",

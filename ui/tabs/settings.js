@@ -16,6 +16,7 @@ const PAGES = [
   ['model', 'Model'],
   ['account', 'Account'],
   ['autobet', 'Auto bet'],
+  ['timecall', 'Time call'],
   ['sync', 'Sync & data'],
   ['updates', 'Updates'],
 ];
@@ -101,6 +102,7 @@ function staking(s, preview) {
       <div class="opts">${options}</div>
       ${specific}
       ${row('Sit out below', 'empty: always suggest a bet', percent('skip_below', 'Never'))}
+      ${row('Your own duels', 'sit them out below this: the site pays about half the fixed rate when your pal fights; empty: stake them like any other', percent('own_duels_from', 'Like others'))}
       ${row('Bet limits', 'min · max · a bare !h; the site doesn’t publish them', `<div class="st3">${num('min_bet', 'aria-label="Minimum bet"')}${num('max_bet', 'aria-label="Maximum bet"')}${num('default_bet', 'aria-label="Default bet"')}</div>`)}
       ${row('Type the max as "all"', '!h all stays right if the stream changes the max', toggle('data-stk="max_as_all"', st.max_as_all, 'Type the max as all'))}
       ${row('Track your bets', 'signed in, Augur reads your picks list to compare with its calls', toggle('data-k="import_bets"', s.import_bets, 'Track your bets'))}</div>
@@ -191,6 +193,30 @@ function autobetPage(s, v) {
         ${num('max_credits_per_day', 'Credits', 'staked by auto bets at most', 'a day', 100, 100000000)}
         <div class="small foot">The stake is Staking’s suggestion, or the default bet when stats are hidden. Test bets don’t count.${v?.today?.[0] ? ` Today: ${fmt(v.today[0])} bet${v.today[0] === 1 ? '' : 's'}, ${fmt(v.today[1])} credits.` : ''}</div></div>
     </div>
+  </div>`;
+}
+
+// Settings › Time call: after a confirmed auto bet, calling the fight's length against the bot's line. They sync with
+// the rest of Auto bet.
+function timeCallPage(s, v) {
+  const a = s.auto_bet;
+  const num = (k, label, sub, min, max) =>
+    row(label, sub, `<div class="st3"><input type="number" data-abn="${k}" min="${min}" max="${max}" value="${a[k]}" aria-label="${esc(label)}"><span class="muted">seconds</span></div>`);
+  const [under, over] = v?.time_record || [0, 0];
+  const record = under + over
+    ? `The last ${fmt(under + over)} lines on bets Augur won: <b>${fmt(under)} under</b>, <b>${fmt(over)} over</b>, so Augur decides <b>${under >= over ? 'under' : 'over'}</b>.`
+    : 'No lines on won bets yet: Augur decides under until there are.';
+  return `<div class="sg">
+    <div class="panel"><div class="ph"><h3>Time call</h3>${toggle('data-ab="time_call"', a.time_call, 'Time call')}</div>
+      ${row('Side', 'Augur decides: whichever was right on more of the last 50 lines on bets it won', `<select data-abs="time_side" aria-label="Side">${[['auto', 'Augur decides'], ['under', 'Always under'], ['over', 'Always over']].map(([k, n]) => `<option value="${k}" ${a.time_side === k ? 'selected' : ''}>${n}</option>`).join('')}</select>`)}
+      ${row('Pool-share bets too', 'where the bot offers it “for a bigger fixed rate”', toggle('data-ab="time_on_pool_bets"', a.time_on_pool_bets, 'Pool-share bets too'))}
+      ${num('time_gap_secs', 'Wait after slow mode', 'on top of the chat’s slow mode, as Kick says it', 0, 30)}
+      ${num('time_unknown_gap_secs', 'Wait if Kick can’t say', 'when slow mode can’t be looked up', 0, 60)}
+      ${num('time_latest_secs', 'No later than', 'after picks open, so it doesn’t miss the lock', 10, 600)}</div>
+    <div class="panel"><div class="ph"><h3>How it works</h3></div><div class="small" style="line-height:1.7">
+      Once the bot confirms an auto bet, its reply offers a time call: <b>!t u</b> or <b>!t o</b> against a line in seconds of fight. If the bet wins, a right time call doubles its fixed-rate profit and a wrong one halves it; a lost bet pays nothing either way. Augur sends it once, after the chat’s slow mode, and never again.<br><br>
+      ${record}<br><br>
+      The line has had nothing to do with the fight so far, and favourites win fast, so under has been right more often. History and the data review keep score.</div></div>
   </div>`;
 }
 
@@ -296,11 +322,11 @@ export async function render(app) {
     page === 'sync' ? invoke('sync_view') : null,
     page === 'updates' ? invoke('update_view') : null,
     page === 'general' ? invoke('about') : null,
-    page === 'autobet' ? invoke('auto_view') : null,
+    page === 'autobet' || page === 'timecall' ? invoke('auto_view') : null,
   ]);
   if (state.tab !== 'settings' || state.settingsPage !== page) return;
   const tabs = `<div class="seg ml">${PAGES.map(([k, l]) => `<button class="${page === k ? 'on' : ''}" data-page="${k}">${l}</button>`).join('')}</div>`;
-  const body = { general: () => general(s, about, state.live), staking: () => staking(s, preview), chat: () => chat(s, state.live), model: () => modelPage(s), account: () => account(s, acct), autobet: () => autobetPage(s, av), sync: () => syncPage(sync, state.syncFlash), updates: () => updates(s, upd) }[page]();
+  const body = { general: () => general(s, about, state.live), staking: () => staking(s, preview), chat: () => chat(s, state.live), model: () => modelPage(s), account: () => account(s, acct), autobet: () => autobetPage(s, av), timecall: () => timeCallPage(s, av), sync: () => syncPage(sync, state.syncFlash), updates: () => updates(s, upd) }[page]();
   main.innerHTML = header('Settings', tabs) + body;
   state.syncFlash = null;
 
@@ -353,7 +379,7 @@ export async function render(app) {
       const st = s.staking;
       const k = input.dataset.st;
       const v = input.value.trim();
-      if (input.dataset.pct) st[k] = v ? Math.min(99, Math.max(1, +v)) / 100 : k === 'skip_below' ? null : st[k];
+      if (input.dataset.pct) st[k] = v ? Math.min(99, Math.max(1, +v)) / 100 : k === 'skip_below' || k === 'own_duels_from' ? null : st[k];
       else if (v) st[k] = Math.max(0, Math.round(+v));
       save(true);
     };
@@ -387,6 +413,7 @@ export async function render(app) {
       save(true);
     };
   });
+  main.querySelectorAll('[data-abs]').forEach((sel) => (sel.onchange = () => ((s.auto_bet[sel.dataset.abs] = sel.value), save(true))));
   document.getElementById('ksi')?.addEventListener('click', () => invoke('kick_sign_in').catch(flash));
   document.getElementById('kso')?.addEventListener('click', async () => (await invoke('kick_sign_out').catch(flash), render(app)));
   document.getElementById('cpdir')?.addEventListener('click', (e) => copyText(about.data_dir, e.target));

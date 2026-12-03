@@ -3,6 +3,9 @@
 const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ENTITIES[c]);
+// today's date as calls are dated (YYYY-MM-DD, local), and a day as "2 Dec"
+export const todayIso = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+export const shortDay = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 export const pct = (p) => `${Math.round(p * 100)}%`;
 // A call's chance: a whole percent, or to a tenth (rounded down) when it's within half a point of one of `bars`, the
 // chances auto bet holds calls to, so a call just under a bar never shows as the bar. The engine's

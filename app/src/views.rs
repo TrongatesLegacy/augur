@@ -67,6 +67,8 @@ pub struct OffAir {
     pub last_stream: Option<(String, usize, usize, usize)>,
     /// on that day's calls you bet: what you made, and what following Augur would have
     pub last_bets: Option<(i64, i64)>,
+    /// what all your bets settled that day made (Live's pills when off air)
+    pub last_profit: Option<i64>,
     /// every call: right, total
     pub all_time: (usize, usize),
     /// the latest calls, newest first: (pal called, the other pal, right, the chance it gave)
@@ -97,6 +99,7 @@ pub fn off_air(conn: &Connection, staking: &StakeSettings) -> R<OffAir> {
     if let Some((day, right, total)) = all.by_day.iter().rev().find(|(d, ..)| !d.is_empty()).cloned() {
         let on_day: Vec<db::CallRecord> =
             calls.iter().filter(|c| c.fought_at.as_deref().is_some_and(|f| f.starts_with(&day))).cloned().collect();
+        out.last_profit = bets::profit_on(conn, &day)?;
         out.last_stream = Some((day, right, total, history::tally(&on_day, None).best_run));
         let synced = db::meta_get(conn, "bets_synced_at")?.and_then(|v| v.parse().ok()).unwrap_or(0);
         let c = bets::compare(&on_day, &db::bets(conn)?, staking, &bets::odds(conn)?, synced);
@@ -137,22 +140,30 @@ pub struct HistoryView {
     pub rescored_total: usize,
 }
 
-/// The first day in a range ("today", "week" or "all": None) as YYYY-MM-DD.
-fn since(range: &str, now_secs: u64) -> Option<String> {
+/// A range's days as YYYY-MM-DD: the first, and the day it stops before (None: open). "today", "yesterday", "week" or
+/// "all".
+fn days(range: &str, now_secs: u64) -> (Option<String>, Option<String>) {
+    let today = civil_date(now_secs);
     match range {
-        "today" => Some(civil_date(now_secs)),
-        "week" => Some(civil_date(now_secs.saturating_sub(7 * 86_400))),
-        _ => None,
+        "today" => (Some(today), None),
+        "yesterday" => (Some(civil_date(now_secs.saturating_sub(86_400))), Some(today)),
+        "week" => (Some(civil_date(now_secs.saturating_sub(7 * 86_400))), None),
+        _ => (None, None),
     }
+}
+
+/// Whether a duel fought at `at` (ISO, as the site gives it) falls in the range's days.
+fn in_days(at: &str, (from, until): &(Option<String>, Option<String>)) -> bool {
+    from.as_deref().is_none_or(|f| at >= f) && until.as_deref().is_none_or(|u| at < u)
 }
 
 /// Settled calls fought in the range.
 fn calls_in(conn: &Connection, range: &str, now_secs: u64) -> R<Vec<db::CallRecord>> {
-    let since = since(range, now_secs);
-    Ok(db::settled(conn)?.into_iter().filter(|c| since.as_deref().is_none_or(|s| c.fought_at.as_deref().unwrap_or("") >= s)).collect())
+    let days = days(range, now_secs);
+    Ok(db::settled(conn)?.into_iter().filter(|c| in_days(c.fought_at.as_deref().unwrap_or(""), &days)).collect())
 }
 
-/// range: "today", "week" or "all"; now_secs: the current Unix time.
+/// range: "today", "yesterday", "week" or "all"; now_secs: the current Unix time.
 pub fn history_view(conn: &Connection, s: &model::Settings, range: &str, now_secs: u64) -> R<HistoryView> {
     let calls = calls_in(conn, range, now_secs)?;
     let (_, rescored_right, rescored_total) = history::evaluate(&calls, s);
@@ -181,14 +192,14 @@ pub struct BetsView {
 /// their duel's date is known (all of them for "all").
 pub fn bets_view(conn: &Connection, s: &StakeSettings, range: &str, now_secs: u64, import: Progress) -> R<BetsView> {
     let calls = calls_in(conn, range, now_secs)?;
-    let since = since(range, now_secs);
+    let days = days(range, now_secs);
     let dates: std::collections::HashMap<u64, Option<String>> = conn
         .prepare("SELECT b.seq, d.fought_at FROM bets b LEFT JOIN duels d ON d.id = b.duel_id")?
         .query_map([], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let bets: Vec<_> = db::bets(conn)?
         .into_iter()
-        .filter(|b| since.as_deref().is_none_or(|s| dates.get(&b.seq).cloned().flatten().is_some_and(|d| d.as_str() >= s)))
+        .filter(|b| days == (None, None) || dates.get(&b.seq).cloned().flatten().is_some_and(|d| in_days(&d, &days)))
         .collect();
     let synced_at = db::meta_get(conn, "bets_synced_at")?.and_then(|v| v.parse().ok());
     let balance = bets::balance(conn);
@@ -980,6 +991,19 @@ fn side_detail(s: &model::Settings, me: &model::Fighter, them: &model::Fighter) 
 #[cfg(test)]
 mod tests {
     use augur_engine::stake::StakeSettings;
+
+    #[test]
+    fn ranges_cover_their_days() {
+        let now = 1_796_300_000; // 3 Dec 2026, 12:13 UTC
+        let y = super::days("yesterday", now);
+        assert_eq!(y, (Some("2026-12-02".into()), Some("2026-12-03".into())));
+        assert!(super::in_days("2026-12-02T23:59:00Z", &y));
+        assert!(!super::in_days("2026-12-03T00:01:00Z", &y) && !super::in_days("2026-12-01T20:00:00Z", &y));
+        assert!(super::in_days("2026-12-03T00:01:00Z", &super::days("today", now)));
+        let week = super::days("week", now);
+        assert!(super::in_days("2026-11-26T10:00:00Z", &week) && !super::in_days("2026-11-25T10:00:00Z", &week));
+        assert!(super::in_days("2020-01-01", &super::days("all", now)));
+    }
 
     #[test]
     fn where_the_stats_came_from_splits_by_side() {

@@ -1542,6 +1542,11 @@ fn every_tab_renders_headless() {
         text("offair")
     );
     assert!(
+        text("offair").contains("last stream · 11 nov 14/19 · 74%"),
+        "off air, the pills at the top are the last stream's: {}",
+        text("offair")
+    );
+    assert!(
         text("welcome").contains("welcome to augur")
             && text("welcome").contains("import a backup")
             && text("welcome").contains("start fresh"),

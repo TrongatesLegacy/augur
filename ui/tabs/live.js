@@ -6,7 +6,7 @@ import { headline, tape, waterfall } from '../lib/callparts.js';
 import { streamChip, viewReads, wireShots } from '../lib/shots.js';
 import { moments, projectedGap, wireWorm, worm } from '../lib/worm.js';
 import { copyText } from '../lib/clipboard.js';
-import { esc, feedProblem, fmt, pct, short, signed } from '../lib/format.js';
+import { esc, feedProblem, fmt, pct, short, shortDay, signed, todayIso } from '../lib/format.js';
 import { SHORT, face, orb, pickVoice, voiceLine, whyLine } from '../lib/pal.js';
 import { betCommand } from '../lib/stake.js';
 import { columns, empty, icon, ring, signedBar } from '../lib/viz.js';
@@ -162,12 +162,15 @@ export function render(app) {
     wireShots(main);
   };
   const p = live?.prediction;
-  // today at a glance, beside the title: the calls right of those settled, and what your bets made
-  const [right, total] = live?.today || [0, 0];
-  const profit = live?.today_profit;
+  // the day at a glance, beside the title: the calls right of those settled, and what your bets made. Off air, the last
+  // stream's (today's, if there was one today)
+  const last = !p ? live?.off_air?.last_stream : null;
+  const [right, total] = last ? [last[1], last[2]] : live?.today || [0, 0];
+  const profit = last ? live.off_air.last_profit : live?.today_profit;
+  const when = !last || last[0] === todayIso() ? 'Today' : `Last stream · ${shortDay(last[0])}`;
   const today =
-    (total ? `<div class="pill tday" title="Today’s calls right"><span>Today <b>${fmt(right)}/${fmt(total)}</b> · ${pct(right / total)}</span></div>` : '') +
-    (profit == null ? '' : `<div class="pill tday ${profit >= 0 ? 'ok' : 'bad'}" title="What your bets made today"><span>${signed(profit)}</span></div>`);
+    (total ? `<div class="pill tday" title="${when === 'Today' ? 'Today’s' : 'The last stream’s'} calls right"><span>${esc(when)} <b>${fmt(right)}/${fmt(total)}</b> · ${pct(right / total)}</span></div>` : '') +
+    (profit == null ? '' : `<div class="pill tday ${profit >= 0 ? 'ok' : 'bad'}" title="What your bets made ${when === 'Today' ? 'today' : 'that day'}"><span>${signed(profit)}</span></div>`);
   // the live loop stalled this session: fights went uncalled, said beside the status until Augur restarts
   const stalled = live?.stalled ? `<div class="pill ml warn" title="${esc(live.stalled)}"><span class="dot bad"></span>Missed calls</div>` : '';
   const status = today + stalled + (live?.error

@@ -146,6 +146,11 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
     }
     stamp_default_staking(conn)?;
+    // time calls scored before a pool share could come without the reply showing one: scored again
+    if meta_get(conn, "time_scoring")?.is_none() {
+        conn.execute("UPDATE auto_bets SET time_outcome = NULL, time_extra = NULL, time_check = NULL", [])?;
+        meta_set(conn, "time_scoring", "2")?;
+    }
     let indexed: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'one_call'", [], |r| r.get(0))?;
     if indexed == 0 {
         // two copies of Augur importing the same calls file at once could each store a call: keep the first.

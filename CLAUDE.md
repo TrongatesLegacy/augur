@@ -7,6 +7,7 @@ Calls the fights on [PalDuels](https://palduels.com/live) (chat-run Palworld due
 - **Predictions:** use the `predict` skill whenever the developer says "next", "check" or sends a screenshot. Its reply format (all five chat voices first, then a stats table and a short case) is what the developer wants every time.
 - **Changing the model:** use the `tune-model` skill. The developer is happy for the logic to adapt as results come in, but re-test first, and say when a setting was scored on the same calls it was fitted to.
 - **End of stream:** use the `stream-recap` skill.
+- **Deep analysis or a health check** across all the data: use the `data-review` skill.
 - **No crowd data.** Never use or fetch chat or crowd picks (the state's `call.crowd`), and don't move a pick because chat disagrees.
 - **Be gentle with the site.** It rate-limits bursts (HTTP 429). Fetch through `augur_engine::site` (it backs off), keep parallel fetches at 4 or fewer, and pace backfills (`backfill::Pacer`).
 - **Pal art** comes from palduels.com on demand and is cached locally for personal use. Never commit or bundle it.

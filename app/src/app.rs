@@ -161,7 +161,11 @@ pub fn now_ms() -> u64 {
 /// more than the default bet while some stats are hidden, the same as auto bet bets, so what Augur says it bets is
 /// what it bets.
 fn stake_for(conn: &rusqlite::Connection, settings: &AppSettings, p: &Prediction) -> Stake {
-    let st = stake::suggest(&p.pick, p.prob, &settings.staking, &bets::odds(conn).unwrap_or_default());
+    let mut st = stake::suggest(&p.pick, p.prob, &settings.staking, &bets::odds(conn).unwrap_or_default());
+    let me = db::meta_get(conn, "account").ok().flatten();
+    if stake::own_duel(&p.home.owner, &p.away.owner, me.as_deref()) {
+        st = stake::for_own_duel(st, p.prob, &settings.staking);
+    }
     autobet::stake_for(&st, &p.pick, p.estimated(), &settings.staking)
 }
 
@@ -617,6 +621,10 @@ fn bets_loop(app: AppHandle, shared: Arc<Shared>) {
                     if augur_engine::autobet::confirm_from_picks(&conn, &all, &seen, now_ms()).unwrap_or(0) > 0 {
                         crate::autobet::refresh(&app, &shared);
                     }
+                }
+                // the payouts are in: how each settled time call went, and anything the rule didn't foresee
+                for note in augur_engine::autobet::score_time_calls(&conn).unwrap_or_default() {
+                    journal::line(&shared.dir, &note);
                 }
             }
             // your pet and Hall: two more pages, at most every 30 minutes

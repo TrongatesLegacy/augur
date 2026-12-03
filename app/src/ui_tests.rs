@@ -324,6 +324,7 @@ pub fn fixture_data() -> Value {
         command: stake.command.clone(),
         today: (3, 7_400),
         window: Some((128, 61)),
+        time_record: (32, 18),
         stream: crate::stream::StreamView {
             status: "read".into(),
             message: "Read the home side's stats off the stream: 6389/734/763".into(),
@@ -374,6 +375,16 @@ pub fn fixture_data() -> Value {
                 augur_engine::rusqlite::params![id, duel, format!("{amount} on HOME - if it wins you get more (1.2x)")],
             )
             .unwrap();
+        // the first had a time call that came off: under the line, the fixed profit doubled
+        if i == 0 {
+            augur_engine::autobet::set_time(&auto_conn, id, Some("!t u"), Some(18), "confirmed", Some("time call: UNDER 18s")).unwrap();
+            auto_conn
+                .execute(
+                    "UPDATE auto_bets SET time_outcome = 'right', time_extra = ?2, time_check = 'paid as the rule says' WHERE id = ?1",
+                    augur_engine::rusqlite::params![id, *amount / 5],
+                )
+                .unwrap();
+        }
         if i == 1 {
             // you bet on this one too
             auto_conn.execute("INSERT INTO bets (seq, duel_id, home_owner, away_owner, home_pal, away_pal, backed, stake, result, seen_at) SELECT 99, duel_id, home_owner, away_owner, home_pal, away_pal, backed, 500, result, seen_at FROM bets WHERE duel_id = ?1 LIMIT 1", [duel]).unwrap();
@@ -614,15 +625,15 @@ const MAIN_DRIVER: &str = r#"
       .map((el) => `${el.tagName.toLowerCase()}.${[...el.classList].join('.')} (${el.clientWidth}px, needs ${el.scrollWidth}px): ${el.textContent.trim().replace(/\s+/g, ' ').slice(0, 50)}`);
   if (!window.augur) window.__errors.push('the page never started (a module failed to load)');
   else {
-    for (const tab of only ? [only] : ['live', 'liveedge', 'history', 'call', 'bets', 'pals', 'players', 'playersfew', 'you', 'titles', 'titlesone', 'mypals', 'mypalsone', 'mypalssend', 'mypalsroll', 'mypalsbusy', 'mypalskept', 'model', 'settings', 'staking', 'ownmodel', 'sync', 'changelog', 'updates', 'offair', 'liveauto', 'autobet', 'betsauto', 'livefight', 'liveframe']) {
+    for (const tab of only ? [only] : ['live', 'liveedge', 'history', 'call', 'bets', 'pals', 'players', 'playersfew', 'you', 'titles', 'titlesone', 'mypals', 'mypalsone', 'mypalssend', 'mypalsroll', 'mypalsbusy', 'mypalskept', 'model', 'settings', 'staking', 'ownmodel', 'sync', 'changelog', 'updates', 'offair', 'liveauto', 'autobet', 'timecall', 'betsauto', 'livefight', 'liveframe']) {
       // "liveauto" is Live with auto betting armed and counting down, signed in to Kick; "autobet" is its Settings
       // page; "betsauto" is Your bets once Augur has auto bet; "liveframe" is "liveauto" with the stream's frame up
       // (last: it leaves the frame up for its screenshot)
       DATA.auto_off ||= DATA.auto_view;
-      const autoOn = ['liveauto', 'autobet', 'liveframe'].includes(tab);
+      const autoOn = ['liveauto', 'autobet', 'timecall', 'liveframe'].includes(tab);
       DATA.auto_view = autoOn ? { ...DATA.auto_on, countdown_until: Date.now() + 9000 } : DATA.auto_off;
       window.augur.state.auto = DATA.auto_view;
-      if (tab === 'autobet') DATA.get_settings = { ...DATA.get_settings, auto_bet: { ...DATA.get_settings.auto_bet, enabled: true, channel: 'the-stream', test_mode: false } };
+      if (tab === 'autobet' || tab === 'timecall') DATA.get_settings = { ...DATA.get_settings, auto_bet: { ...DATA.get_settings.auto_bet, enabled: true, channel: 'the-stream', test_mode: false } };
       DATA.bets_plain ||= DATA.bets_view;
       DATA.bets_view = tab === 'betsauto' ? DATA.bets_view_auto : DATA.bets_plain;
       // "playersfew" is Players with only 4 pals in the box: room enough to stack the cards' rolls
@@ -666,9 +677,9 @@ const MAIN_DRIVER: &str = r#"
         const upto = hits[Math.floor((hits.length * 2) / 3)].t;
         window.augur.state.live = { ...DATA.live, live: true, fight: { hits: hits.filter((h) => h.t <= upto), secs: upto + 1 } };
       } else window.augur.state.live = DATA.live;
-      window.augur.state.settingsPage = ['staking', 'sync', 'updates', 'autobet'].includes(tab) ? tab : tab === 'ownmodel' ? 'model' : tab === 'changelog' ? 'updates' : 'general';
+      window.augur.state.settingsPage = ['staking', 'sync', 'updates', 'autobet', 'timecall'].includes(tab) ? tab : tab === 'ownmodel' ? 'model' : tab === 'changelog' ? 'updates' : 'general';
       // "welcome" is the fresh install's overlay, over Live
-      await window.augur.show(['bets', 'call', 'betsauto'].includes(tab) ? 'history' : ['staking', 'sync', 'changelog', 'updates', 'ownmodel', 'autobet'].includes(tab) ? 'settings' : ['welcome', 'offair', 'liveedge', 'liveauto', 'livefight', 'liveframe'].includes(tab) ? 'live' : ['titles', 'titlesone'].includes(tab) || tab.startsWith('mypals') ? 'you' : tab === 'playersfew' ? 'players' : tab);
+      await window.augur.show(['bets', 'call', 'betsauto'].includes(tab) ? 'history' : ['staking', 'sync', 'changelog', 'updates', 'ownmodel', 'autobet', 'timecall'].includes(tab) ? 'settings' : ['welcome', 'offair', 'liveedge', 'liveauto', 'livefight', 'liveframe'].includes(tab) ? 'live' : ['titles', 'titlesone'].includes(tab) || tab.startsWith('mypals') ? 'you' : tab === 'playersfew' ? 'players' : tab);
       await sleep(300);
       // the stream's frame on Live: the headline's "stream ✓" and the stream line's chip each show it on hover (the
       // line's to the left of the column, clear of the player and chat drawn over the page), and a redraw keeps it up
@@ -939,6 +950,8 @@ const MAIN_DRIVER: &str = r#"
         };
         const reply = '1100 on AWAY - if it wins you get 1320 (1.2x), it was placed before the bell';
         out.callAuto = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply } });
+        const timed = { time_status: 'confirmed', time_command: '!t u', time_line: 18, time_outcome: 'right', time_extra: 1250, time_check: 'paid as the rule says' };
+        out.callTime = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply, ...timed } });
         out.callSkip = await ledger({ ...full, auto_bet: { status: 'skipped', command: full.bet.augur_command, reason: 'you bet on it yourself' } });
         out.callFail = await ledger({ ...full, auto_bet: { status: 'unconfirmed', command: full.bet.augur_command, reason: 'the bot never answered it' } });
         DATA.call_detail = full;
@@ -1262,8 +1275,20 @@ fn every_tab_renders_headless() {
         text("autobet")
     );
     assert!(
+        text("timecall").contains("32 under, 18 over, so augur decides under")
+            && text("timecall").contains("pool-share bets too")
+            && text("timecall").contains("wait if kick can’t say"),
+        "Settings › Time call: {}",
+        text("timecall")
+    );
+    assert!(
         text("betsauto").contains("auto\n") || text("betsauto").contains("auto ×2"),
         "Your bets says which Augur placed: {}",
+        text("betsauto")
+    );
+    assert!(
+        text("betsauto").contains("time calls 1/1") && text("betsauto").contains("time call !t u 18s line · right +"),
+        "Your bets shows each time call and what they've added: {}",
         text("betsauto")
     );
     assert!(
@@ -1425,6 +1450,11 @@ fn every_tab_renders_headless() {
     assert!(!call.contains("less sure"), "and one that wasn't doesn't: {call}");
     let auto = &r["callAuto"];
     let text_of = |v: &Value| v["text"].as_str().unwrap().to_lowercase();
+    let timed = &r["callTime"];
+    assert!(
+        timed["cols"] == json!(3) && text_of(timed).contains("19% hp left\n!t u 18s line · right +1,250") && timed["spills"] == json!([]),
+        "the breakdown shows the time call, its line, how it went and what it added: {timed}"
+    );
     assert!(
         auto["cols"] == json!(3)
             && text_of(auto).contains("your bet\nauto\n")
@@ -1680,12 +1710,26 @@ fn every_tab_renders_headless() {
             "offair",
             "liveauto",
             "autobet",
+            "timecall",
             "betsauto",
             "livefight",
             "liveframe",
         ] {
             render(port, tab, Some((&folder, tab)));
         }
+    }
+}
+
+/// Settings fits the smallest window the app allows (1024x576, `tauri.conf.json`) without the page or a box scrolling:
+/// its rows tighten when the window is shorter than the usual 720.
+#[test]
+fn settings_fit_the_smallest_window() {
+    if !have_chrome() {
+        return;
+    }
+    let r = render_at(serve("index.html", &fixture_data(), MAIN_DRIVER), "main", None, (1024, 576));
+    for tab in ["settings", "staking", "ownmodel", "autobet", "timecall", "sync", "updates", "changelog"] {
+        assert_eq!(r["scrollers"][tab], json!([]), "Settings › {tab} scrolls at 1024x576");
     }
 }
 

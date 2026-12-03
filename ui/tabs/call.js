@@ -1,7 +1,7 @@
 // History › one call's breakdown: the two pals and the result, how the duel went (each side's HP over the fight,
 // from its tape, and the damage by move), and how the model came to its call (the three factors added up on the
 // log-odds scale, the tale of the tape and the settings it used). Opened from a row in Augur's calls or Your bets.
-import { AUTO_STATUS, viaChip } from '../lib/auto.js';
+import { AUTO_STATUS, timeCall, viaChip } from '../lib/auto.js';
 import { invoke } from '../lib/bridge.js';
 import { esc, fmt, pct, signed } from '../lib/format.js';
 import { streamChip, wireShots } from '../lib/shots.js';
@@ -90,7 +90,11 @@ function ledger(d) {
     n == null ? '' : `<em class="${n > 0 ? 'ok' : n < 0 ? 'bad' : 'muted'}">${signed(n)}${est ? '<small title="Estimated at your usual payout"> est.</small>' : ''}</em>`;
   // yours as the chat command, like Augur's (the amount and the pal are on hover)
   const cmd = (side, n) => `${side === 'home' ? '!h' : '!a'} ${n}`;
-  const cols = [ko ? col('K.O.', `<b>${esc(ko)}</b>${hp != null ? `<small>${hp}% HP left</small>` : ''}`) : col('Won', `<b>${esc(pal(c, c.winner))}</b>`)];
+  // the time call after auto bet's bet sits with the K.O. it was called on: the command and line, how it went and what
+  // it added (how that's known on hover)
+  const t = timeCall(d.auto_bet);
+  const timed = t && t.cmd !== 'none' ? `<small class="tcall" title="${esc(t.title)}">${esc(t.cmd)} ${esc(t.text.split(' · ')[0])} · <span class="${t.tone}">${esc(t.text.split(' · ').slice(1).join(' · '))}</span></small>` : '';
+  const cols = [ko ? col('K.O.', `<b>${esc(ko)}</b>${hp != null ? `<small>${hp}% HP left</small>` : ''}${timed}`) : col('Won', `<b>${esc(pal(c, c.winner))}</b>${timed}`)];
   // an auto bet that went through is your bet, so it's said once there; one that was skipped or cancelled isn't news
   // (Your bets lists why); one that went wrong tags your bet instead, in a word (what happened, and the bot's reply, on
   // hover), or has a column of its own while your bets are still to be read

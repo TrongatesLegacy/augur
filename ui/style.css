@@ -455,6 +455,22 @@ main a { color: var(--gold); text-decoration: none; } main a:hover { text-decora
 .tog { width: 40px; height: 23px; border-radius: 99px; background: rgba(255,255,255,.12); position: relative; border: 0; padding: 0; }
 .tog::after { content: ""; position: absolute; top: 3px; left: 3px; width: 17px; height: 17px; border-radius: 50%; background: #cfcbe0; transition: left .15s; }
 .tog.on { background: linear-gradient(90deg, #ffc04d, #ffcf6b); } .tog.on::after { left: 20px; background: #2a1d00; }
+.scol { display: grid; gap: 14px; align-content: start; } /* a column of Settings panels */
+.lh { line-height: 1.7; }
+/* Settings (and About's counts) in a window shorter than the usual 720 (down to the smallest, 576): rows, inputs and panels tighten so a page
+   still fits without scrolling */
+@media (max-height: 700px) {
+  .sg .panel { padding: 9px 13px; }
+  .sg .ph { margin-bottom: 4px; }
+  .sg .srow { padding: 3px 0; gap: 10px; }
+  .sg .srow small { font-size: 11.5px; margin-top: 0; line-height: 1.3; }
+  .sg :is(input[type=text], input[type=number], select) { padding: 4px 9px; }
+  .sg .tog { width: 36px; height: 21px; } .sg .tog::after { top: 3px; width: 15px; height: 15px; } .sg .tog.on::after { left: 18px; }
+  .kpi.five { padding: 0 0 6px; } .kpi.five svg { display: none; }
+  .scol { gap: var(--gap); } .sg .lh { line-height: 1.5; }
+  .sg .foot { padding-top: 4px; } .sg .ph h3 { font-size: 16px; }
+  main:has(.sg) { padding-top: 10px; padding-bottom: 10px; }
+}
 .vchips { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
 .vchips button { font-size: 11.5px; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line); color: var(--t3); background: transparent; }
 .vchips button.on { border-color: rgba(255,207,107,.4); color: var(--gold); background: rgba(255,207,107,.1); }

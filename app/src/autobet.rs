@@ -64,6 +64,8 @@ pub struct AutoView {
     /// the chances a call is held to (the lowest chance, and the one for hidden stats): a chance near one shows its
     /// tenth, so what you see matches what auto bet decides
     pub bars: Vec<f64>,
+    /// the last lines on bets auto bet won: how many went under and over (what "Augur decides" goes by)
+    pub time_record: (usize, usize),
 }
 
 /// Kick, as this computer is signed in to it.
@@ -733,10 +735,16 @@ pub fn refresh(app: &AppHandle, shared: &Shared) {
     if !s.enabled {
         shared.armed.store(false, Ordering::Relaxed);
     }
-    let (today, window) = shared
+    let (today, window, time_record) = shared
         .db()
         .ok()
-        .map(|c| (autobet::spent_since(&c, midnight(now)).unwrap_or_default(), db::picks_window(&c).ok().flatten()))
+        .map(|c| {
+            (
+                autobet::spent_since(&c, midnight(now)).unwrap_or_default(),
+                db::picks_window(&c).ok().flatten(),
+                autobet::time_record(&c).unwrap_or_default(),
+            )
+        })
         .unwrap_or_default();
     let mut v = shared.auto.lock().unwrap();
     v.enabled = s.enabled;
@@ -748,6 +756,7 @@ pub fn refresh(app: &AppHandle, shared: &Shared) {
     v.other = other;
     v.today = today;
     v.window = window;
+    v.time_record = time_record;
     v.bars = s.bars();
     if !v.armed {
         v.phase = "off".into();
@@ -897,7 +906,7 @@ pub fn auto_loop(app: AppHandle, shared: Arc<Shared>) {
         let Ok(Some(call_id)) = db::open_call(&conn, &p.home.owner, &p.away.owner) else { continue };
         if let Some(b) = autobet::for_call(&conn, call_id).ok().flatten() {
             let msg = match b.status.as_str() {
-                "confirmed" => "Bet in and confirmed".to_string(),
+                "confirmed" => confirmed_message(&b),
                 "cancelled" => "Cancelled for this fight".to_string(),
                 s => b.reason.clone().unwrap_or_else(|| s.to_string()),
             };
@@ -993,7 +1002,9 @@ pub fn auto_loop(app: AppHandle, shared: Arc<Shared>) {
                 }
                 set_phase(&app, &shared, "sending", "Typing it into the chat", &stake.command, None, None);
                 let lines = std::mem::take(&mut t.lines);
-                bet_now(&app, &shared, &conn, id, &view, &p, &stake.command, lines);
+                // the time call's cutoff, counted from when picks opened
+                let time_by = Instant::now() + Duration::from_millis((s.time_latest_secs * 1000).saturating_sub(m.open_ms));
+                bet_now(&app, &shared, &conn, id, &view, &p, &stake.command, lines, time_by);
                 track = None;
             }
         }
@@ -1081,6 +1092,7 @@ fn bet_now(
     p: &augur_engine::predict::Prediction,
     command: &str,
     mut lines: Vec<Line>,
+    time_by: Instant,
 ) {
     let what = format!("{command} on {} vs {}", p.home.pal, p.away.pal);
     let chan = kick::channel(&v.channel).ok();
@@ -1135,6 +1147,8 @@ fn bet_now(
             notify(app, "Auto bet in ✓", &format!("{what} · {}", r.content.chars().take(80).collect::<String>()));
             finish(app, shared, conn, id);
             shared.bets_now.store(true, Ordering::Relaxed);
+            let reply = r.content.clone();
+            time_call(app, shared, conn, id, v, &reply, lines, chan.as_ref(), time_by);
             return;
         }
         if let Some(l) = &seen {
@@ -1144,6 +1158,8 @@ fn bet_now(
                 notify(app, "Auto bet in ✓", &format!("{what} · {}", r.content.chars().take(80).collect::<String>()));
                 finish(app, shared, conn, id);
                 shared.bets_now.store(true, Ordering::Relaxed);
+                let reply = r.content.clone();
+                time_call(app, shared, conn, id, v, &reply, lines, chan.as_ref(), time_by);
                 return;
             }
         }
@@ -1163,13 +1179,95 @@ fn bet_now(
     shared.bets_now.store(true, Ordering::Relaxed);
 }
 
+/// The time call on a confirmed bet (`!t u` / `!t o`, see `autobet::time_decide`): after the chat's slow mode, once,
+/// never retried, and only while picks are open and before `time_by`. Recorded on the bet either way.
+#[allow(clippy::too_many_arguments)]
+fn time_call(
+    app: &AppHandle,
+    shared: &Shared,
+    conn: &rusqlite::Connection,
+    id: i64,
+    v: &AutoView,
+    reply: &str,
+    mut lines: Vec<Line>,
+    chan: Option<&kick::Channel>,
+    time_by: Instant,
+) {
+    let s = shared.settings.lock().unwrap().auto_bet.clone();
+    if !s.time_call {
+        return;
+    }
+    let skip = |why: &str| {
+        let _ = autobet::set_time(conn, id, None, None, "skipped", Some(why));
+        finish(app, shared, conn, id);
+    };
+    let (under, line) = match autobet::time_decide(&s, reply, autobet::time_record(conn).unwrap_or_default()) {
+        Ok(d) => d,
+        Err(why) => return skip(&why),
+    };
+    let command = autobet::time_command(under);
+    // slow mode as Kick says it now (it can change during a stream)
+    let slow = kick::channel(&v.channel).ok().map(|c| c.slow_secs);
+    let wait = Duration::from_secs(autobet::time_wait_secs(&s, slow));
+    if Instant::now() + wait > time_by {
+        return skip(&format!("too late for a time call ({}s into picks)", s.time_latest_secs));
+    }
+    let _ = autobet::set_time(conn, id, Some(command), Some(line), "waiting", None);
+    set_phase(app, shared, "sending", &format!("Time call {command} ({line}s line) in {}s", wait.as_secs()), command, None, None);
+    std::thread::sleep(wait);
+    if !shared.live.lock().unwrap().picks_open {
+        return skip("picks closed before the time call");
+    }
+    let sent_at = now_ms();
+    // its own send key, apart from the bet's, so Kick's send can't be taken as the bet's again
+    match send_bet(app, shared, v, chan.map(|c| c.chatroom_id), command, -id) {
+        Typed::NotSent(why) => {
+            let _ = autobet::set_time(conn, id, None, None, "failed", Some(&why));
+            notify(app, "Time call not sent", &format!("{command}: {why}"));
+            finish(app, shared, conn, id);
+            return;
+        }
+        Typed::Sent(_) => {
+            let _ = autobet::set_time(conn, id, None, None, "sent", None);
+        }
+    }
+    let user = v.user.clone().unwrap_or_default();
+    let end = Instant::now() + CONFIRM_FOR;
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_secs(3));
+        let Some(c) = chan else { break };
+        if let Ok(more) = kick::history(c.id) {
+            merge(&mut lines, more);
+        }
+        if let Some(r) = autobet::bot_answer(&lines, &user, command, sent_at) {
+            let _ = autobet::set_time(conn, id, None, None, "confirmed", Some(&r.content));
+            notify(app, "Time call in ✓", &format!("{command} ({line}s line) · {}", r.content.chars().take(80).collect::<String>()));
+            finish(app, shared, conn, id);
+            return;
+        }
+    }
+    let _ = autobet::set_time(conn, id, None, None, "unconfirmed", Some("the bot didn't answer"));
+    finish(app, shared, conn, id);
+}
+
+/// What Live says about a confirmed bet, with its time call.
+fn confirmed_message(b: &AutoBet) -> String {
+    match (b.time_status.as_deref(), b.time_command.as_deref()) {
+        (Some("confirmed"), Some(c)) => format!("Bet in and confirmed · time call {c} ✓"),
+        (Some("sent"), Some(c)) => format!("Bet in and confirmed · time call {c} sent"),
+        (Some("unconfirmed"), Some(c)) => format!("Bet in and confirmed · time call {c}: the bot didn't answer"),
+        (Some("failed" | "skipped"), _) => format!("Bet in and confirmed · no time call: {}", b.time_note.clone().unwrap_or_default()),
+        _ => "Bet in and confirmed".to_string(),
+    }
+}
+
 fn finish(app: &AppHandle, shared: &Shared, conn: &rusqlite::Connection, id: i64) {
     let b = autobet::all(conn).ok().and_then(|all| all.into_iter().find(|b| b.id == id));
     if let Some(b) = b {
         let msg = match b.status.as_str() {
             "sent" => "Typed in: looking for it in the chat".to_string(),
             "seen" => "In the chat: waiting for the bot".to_string(),
-            "confirmed" => "Bet in and confirmed".to_string(),
+            "confirmed" => confirmed_message(&b),
             _ => b.reason.clone().unwrap_or_else(|| b.status.clone()),
         };
         set_phase(

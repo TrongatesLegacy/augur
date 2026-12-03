@@ -126,6 +126,15 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("fighters", "power", "INTEGER"),
     // the stream frame's height, to tell a read from a low-quality picture
     ("stream_reads", "height", "INTEGER"),
+    // the time call after an auto bet
+    ("auto_bets", "time_command", "TEXT"),
+    ("auto_bets", "time_line", "INTEGER"),
+    ("auto_bets", "time_status", "TEXT"),
+    ("auto_bets", "time_note", "TEXT"),
+    // how a settled time call went, what it made and whether the payout matched the rule (`autobet::score_time_calls`)
+    ("auto_bets", "time_outcome", "TEXT"),
+    ("auto_bets", "time_extra", "INTEGER"),
+    ("auto_bets", "time_check", "TEXT"),
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

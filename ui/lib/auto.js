@@ -1,7 +1,7 @@
 // Auto betting on the pages: Live's column (the stream's Kick chat with the auto bet's status, its Arm switch and the
 // countdown's Cancel), placing that chat over its spot, and how History says which bets Augur placed.
 import { invoke } from './bridge.js';
-import { ago, esc, fmt } from './format.js';
+import { ago, esc, fmt, signed } from './format.js';
 import { shotAttrs } from './shots.js';
 
 // an auto bet's status (autobet::AutoBet), as History and Live say it
@@ -29,11 +29,30 @@ export function viaChip(v) {
   return `<span class="via ${auto ? 'auto' : 'man'}${v.double ? ' dbl' : ''}" title="${esc(title)}${v.double ? '. You and Augur both bet on this fight' : ''}">${auto ? 'Auto' : 'Manual'}${v.double ? ' ×2' : ''}</span>`;
 }
 
+// the time call after an auto bet (autobet::AutoBet's time_ fields), as History says it: the command, the line, and
+// once its fight settles how it went and what it added (how that's known on hover). Null when there wasn't one.
+const TIME_OUTCOME = { right: ['right', 'ok'], wrong: ['wrong', 'bad'], level: ['on the line', 'muted'], 'bet lost': ['bet lost', 'muted'] };
+const TIME_STATUS = { waiting: 'waiting', sent: 'sent', confirmed: 'in', unconfirmed: 'no answer', failed: 'not sent', skipped: 'none' };
+export function timeCall(a) {
+  if (!a?.time_status) return null;
+  if (!a.time_command) return { cmd: 'none', text: '', tone: 'muted', title: a.time_note || 'No time call' };
+  const line = a.time_line != null ? `${a.time_line}s line` : '';
+  const [word, tone] = TIME_OUTCOME[a.time_outcome] || [TIME_STATUS[a.time_status] || a.time_status, a.time_status === 'failed' ? 'bad' : 'muted'];
+  const extra = a.time_extra != null && a.time_outcome !== 'bet lost' ? ` ${signed(a.time_extra)}` : '';
+  const title = [a.time_check, a.time_note].filter(Boolean).join(' · ');
+  return { cmd: a.time_command, text: `${line} · ${word}${extra}`, tone, title };
+}
+
 // one line of auto betting's record: what it did on a fight, and why
+const timeLine = (b) => {
+  const t = timeCall(b);
+  return t && t.cmd !== 'none' ? `<small title="${esc(t.title)}">Time call <b>${esc(t.cmd)}</b> ${esc(t.text.split(' · ')[0])} · <span class="${t.tone}">${esc(t.text.split(' · ').slice(1).join(' · '))}</span></small>` : '';
+};
+
 export const autoRow = (b) =>
   `<div class="row arow"><span>${statusChip(b.status)} <b>${esc(b.command || '—')}</b> <span class="muted">${esc(b.home_pal)} vs ${esc(b.away_pal)}</span>${b.test ? ' <span class="ast muted">test</span>' : ''}${
     b.reason ? `<small>${esc(b.reason)}</small>` : b.reply ? `<small>${esc(b.reply.slice(0, 90))}</small>` : ''
-  }</span><span class="small">${ago(b.claimed_at)}</span></div>`;
+  }${timeLine(b)}</span><span class="small">${ago(b.claimed_at)}</span></div>`;
 
 // Live's column: signed out, a way to Settings; signed in, the auto bet's status above the chat
 export function column(a) {

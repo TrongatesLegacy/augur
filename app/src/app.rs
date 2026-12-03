@@ -161,7 +161,11 @@ pub fn now_ms() -> u64 {
 /// more than the default bet while some stats are hidden, the same as auto bet bets, so what Augur says it bets is
 /// what it bets.
 fn stake_for(conn: &rusqlite::Connection, settings: &AppSettings, p: &Prediction) -> Stake {
-    let st = stake::suggest(&p.pick, p.prob, &settings.staking, &bets::odds(conn).unwrap_or_default());
+    let mut st = stake::suggest(&p.pick, p.prob, &settings.staking, &bets::odds(conn).unwrap_or_default());
+    let me = db::meta_get(conn, "account").ok().flatten();
+    if stake::own_duel(&p.home.owner, &p.away.owner, me.as_deref()) {
+        st = stake::for_own_duel(st, p.prob, &settings.staking);
+    }
     autobet::stake_for(&st, &p.pick, p.estimated(), &settings.staking)
 }
 

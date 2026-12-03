@@ -38,6 +38,10 @@ pub struct StakeSettings {
     pub round_to: u64,
     /// type the max as `!h all`, which stays right if the stream changes the max
     pub max_as_all: bool,
+    /// sit out the developer's own duels below this chance (None: stake them like any other). The site pays a lower
+    /// fixed rate when your own pal fights ("own-pal rate 1.13x not 1.25x"): over 12 bets to 2 Dec 2026 a win paid
+    /// about 0.26 a credit against 0.6 on other fights, so one needs about 80% to break even.
+    pub own_duels_from: Option<f64>,
 }
 
 impl Default for StakeSettings {
@@ -54,7 +58,30 @@ impl Default for StakeSettings {
             default_bet: 500,
             round_to: 100,
             max_as_all: true,
+            own_duels_from: Some(OWN_DUELS_FROM),
         }
+    }
+}
+
+/// `StakeSettings::own_duels_from` to begin with.
+pub const OWN_DUELS_FROM: f64 = 0.80;
+
+/// Whether `me` (the developer's palduels name) owns one of the fighters.
+pub fn own_duel(home_owner: &str, away_owner: &str, me: Option<&str>) -> bool {
+    let me = me.map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty());
+    me.is_some_and(|m| home_owner.trim().to_lowercase() == m || away_owner.trim().to_lowercase() == m)
+}
+
+/// The stake on one of your own duels: sat out under `own_duels_from`, as it pays less.
+pub fn for_own_duel(stake: Stake, prob: f64, s: &StakeSettings) -> Stake {
+    match s.own_duels_from.filter(|f| prob < *f) {
+        Some(from) if stake.amount > 0 => Stake {
+            amount: 0,
+            command: String::new(),
+            why: format!("Sit it out: your own duel pays less, and {:.0}% is under your {:.0}% for those", prob * 100.0, from * 100.0),
+            edge: stake.edge,
+        },
+        _ => stake,
     }
 }
 
@@ -248,5 +275,26 @@ mod tests {
         let max = StakeSettings { strategy: Strategy::DefaultOrMax, skip_below: Some(0.65), ..Default::default() };
         assert_eq!(summary(&max), "Default or max: 5,000 from 70%, 500 below, sitting out under 65%");
         assert_eq!(summary(&StakeSettings { strategy: Strategy::Fixed, ..Default::default() }), "Fixed: 1,000");
+    }
+
+    #[test]
+    fn own_duels_sit_out_under_their_bar() {
+        assert!(own_duel("Player-01", "player-02", Some(" player-01 ")));
+        assert!(own_duel("player-02", "PLAYER-01", Some("player-01")));
+        assert!(!own_duel("player-02", "player-03", Some("player-01")));
+        assert!(!own_duel("player-02", "", Some("")), "no name: never your own");
+        assert!(!own_duel("player-02", "player-03", None));
+        let s = StakeSettings { strategy: Strategy::DefaultOrMax, ..Default::default() };
+        let max = suggest("home", 0.75, &s, &Odds::assumed());
+        assert_eq!(max.amount, 5000);
+        let own = for_own_duel(max.clone(), 0.75, &s);
+        assert_eq!((own.amount, own.command.as_str()), (0, ""));
+        assert!(own.why.contains("own duel"), "{}", own.why);
+        assert_eq!(for_own_duel(suggest("home", 0.85, &s, &Odds::assumed()), 0.85, &s).amount, 5000, "over the bar: as usual");
+        let off = StakeSettings { own_duels_from: None, ..s };
+        assert_eq!(for_own_duel(max, 0.75, &off).amount, 5000, "off: like any other");
+        // a settings file from before it starts at the default
+        let old: StakeSettings = serde_json::from_str(r#"{"strategy":"default_or_max","max_from":0.7}"#).unwrap();
+        assert_eq!(old.own_duels_from, Some(OWN_DUELS_FROM));
     }
 }

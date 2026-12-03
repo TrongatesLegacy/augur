@@ -95,7 +95,10 @@ pub fn run(cli: Cli) -> CliResult {
             ) {
                 None => println!("No duel up right now ({}).", if state.title.is_empty() { "idle" } else { &state.title }),
                 Some(p) => {
-                    let st = stake::suggest(&p.pick, p.prob, &app.staking, &bets::odds(&conn)?);
+                    let mut st = stake::suggest(&p.pick, p.prob, &app.staking, &bets::odds(&conn)?);
+                    if stake::own_duel(&p.home.owner, &p.away.owner, db::meta_get(&conn, "account")?.as_deref()) {
+                        st = stake::for_own_duel(st, p.prob, &app.staking);
+                    }
                     let st = autobet::stake_for(&st, &p.pick, p.estimated(), &app.staking);
                     if saved.is_none() || save {
                         let id = db::add_call(&conn, &p.to_call())?;

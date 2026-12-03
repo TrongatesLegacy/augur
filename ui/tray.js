@@ -34,7 +34,7 @@ function quiet(view, card = '') {
   const stream = ls
     ? `<div class="qs"><div class="qh"><span>${ls[0] === todayIso() ? 'Today' : 'Last stream'} · ${esc(shortDay(ls[0]))}</span><span>best run ${fmt(ls[3])}</span></div>
         <div class="qn"><b>${fmt(ls[1])}<i>/${fmt(ls[2])}</i></b><span>${pct(ls[1] / ls[2])} right</span></div>
-        ${o.last_bets ? `<div class="qb"><span>You <b class="${o.last_bets[0] >= 0 ? 'ok' : 'bad'}">${signed(o.last_bets[0])}</b></span><span>Following Augur <b class="${o.last_bets[1] >= 0 ? 'ok' : 'bad'}">${signed(o.last_bets[1])}</b></span></div>` : ''}</div>`
+        ${o.last_bets ? `<div class="qb"><span title="Your bets on Augur's calls that day">You <b class="${o.last_bets[0] >= 0 ? 'ok' : 'bad'}">${signed(o.last_bets[0])}</b></span><span>Following Augur <b class="${o.last_bets[1] >= 0 ? 'ok' : 'bad'}">${signed(o.last_bets[1])}</b></span></div>` : ''}</div>`
     : '';
   const recent = o?.recent?.length
     ? `<div class="qr">${o.recent.slice(0, 3).map(([pick, other, right]) => `<div><span class="res ${right ? 'o' : 'x'}">${right ? '✓' : '✕'}</span><span><b>${esc(pick)}</b> over ${esc(other)}</span></div>`).join('')}</div>`

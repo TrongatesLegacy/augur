@@ -188,11 +188,16 @@ export function render(app) {
     const ls = o?.last_stream;
     const day = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
     const all = o?.all_time?.[1] ? o.all_time[0] / o.all_time[1] : null;
+    // the bars compare like for like on Augur's calls; every bet that day (the pill at the top) when that's different
+    const allBets =
+      o?.last_profit != null && o.last_profit !== o.last_bets?.[0]
+        ? `<div class="small">All your bets that day: <b class="${o.last_profit >= 0 ? 'ok' : 'bad'}">${signed(o.last_profit)}</b>${o.last_bets ? ', with fights Augur didn’t call' : ''}</div>`
+        : '';
     const stream = ls
       ? `<div class="panel col"><div class="ph"><h3>${between ? 'Today' : 'Last stream'}</h3><span>${esc(day(ls[0]))}</span></div>
           <div class="yrow">${ring(ls[1] / ls[2], { size: 84, sub: 'right' })}
             <div class="ycol"><div class="qn big"><b style="font-size:${Math.min(46, 330 / (fmt(ls[1]).length + 0.6 * (fmt(ls[2]).length + 1))).toFixed(1)}px">${fmt(ls[1])}<i>/${fmt(ls[2])}</i></b></div><span class="small">best run ${fmt(ls[3])}${o.all_time[1] ? ` · all time ${fmt(o.all_time[0])}/${fmt(o.all_time[1])}` : ''}</span></div></div>
-          ${o.last_bets ? `<div class="lsb">${signedBar('You', o.last_bets[0], Math.max(Math.abs(o.last_bets[0]), Math.abs(o.last_bets[1]), 1))}${signedBar('Following Augur', o.last_bets[1], Math.max(Math.abs(o.last_bets[0]), Math.abs(o.last_bets[1]), 1))}</div>` : ''}</div>`
+          ${o.last_bets ? `<div class="lsb">${signedBar('You, on its calls', o.last_bets[0], Math.max(Math.abs(o.last_bets[0]), Math.abs(o.last_bets[1]), 1))}${signedBar('Following Augur', o.last_bets[1], Math.max(Math.abs(o.last_bets[0]), Math.abs(o.last_bets[1]), 1))}</div>` : ''}${allBets}</div>`
       : `<div class="panel col"><div class="ph"><h3>Last stream</h3></div>${empty('chart', 'No streams yet', 'Augur keeps score from the first call.')}</div>`;
     const recent = `<div class="panel col list lcalls"><div class="ph"><h3>Latest calls</h3>${o?.recent?.length ? `<span>${o.recent.filter((r) => r[2]).length} of ${o.recent.length} right</span>` : ''}</div>${
       o?.recent?.length

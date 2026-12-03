@@ -1542,7 +1542,9 @@ fn every_tab_renders_headless() {
         text("offair")
     );
     assert!(
-        text("offair").contains("last stream · 11 nov 14/19 · 74%"),
+        text("offair").contains("last stream · 11 nov 14/19 · 74%")
+            && text("offair").contains("you, on its calls")
+            && text("offair").contains("all your bets that day: −1,046, with fights augur didn’t call"),
         "off air, the pills at the top are the last stream's: {}",
         text("offair")
     );

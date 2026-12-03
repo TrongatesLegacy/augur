@@ -25,6 +25,10 @@ const KICK: &str = "https://kick.com";
 const READ_EVERY: Duration = Duration::from_secs(4);
 /// How long to look for the bet in chat, and the bot's answer, after typing it.
 const CONFIRM_FOR: Duration = Duration::from_secs(24);
+/// While looking, how often the chat page's live connection is read; Kick's history (the fallback) every
+/// `HISTORY_EVERY` looks.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+const HISTORY_EVERY: u32 = 3;
 /// Another computer heard from this recently with auto betting on counts as betting.
 const OTHER_FRESH_MS: u64 = 10 * 60_000;
 
@@ -321,6 +325,7 @@ fn point_chat(
     let handle = app.clone();
     let builder = WebviewBuilder::new(CHAT, WebviewUrl::External(url))
         .initialization_script(STAY_PUT)
+        .initialization_script(TAP)
         // a raid sends the chat to the raided channel's: refused, so it stays on the stream's (the lock is only busy
         // while Augur points the chat somewhere itself, so then it's let through)
         .on_navigation(move |u| {
@@ -1072,6 +1077,73 @@ fn merge(into: &mut Vec<Line>, more: Vec<Line>) {
     into.drain(..keep);
 }
 
+/// Kick's chat page hears every line on its live connection: the start of each page wraps its `WebSocket` and keeps
+/// the chat-message frames (only those, and only the last 100 unread: a busy chat's minute is well under it) for `ChatWatch` to read, so the bot's
+/// answer is seen within a second however busy the chat, not only when it's still in the history's last 25 lines.
+const TAP: &str = r#"(function () {
+  var W = window.WebSocket;
+  if (!W || window.__augurTap) return;
+  var tap = window.__augurTap = { n: 0, frames: [] };
+  var keep = function (e) {
+    if (typeof e.data !== 'string' || e.data.indexOf('ChatMessageEvent') < 0) return;
+    e.data.split('\n').forEach(function (l) {
+      if (l.indexOf('ChatMessageEvent') < 0) return;
+      tap.frames.push([++tap.n, l]);
+      if (tap.frames.length > 100) tap.frames.shift();
+    });
+  };
+  var Tapped = function (url, protocols) {
+    var ws = protocols === undefined ? new W(url) : new W(url, protocols);
+    ws.addEventListener('message', keep);
+    return ws;
+  };
+  Tapped.prototype = W.prototype;
+  ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (k) { Tapped[k] = W[k]; });
+  window.WebSocket = Tapped;
+})();"#;
+
+/// Reads the frames the tap kept after the `AFTER`th, dropping the ones read before (a page loaded again counts
+/// from 0).
+const TAP_READ: &str = r#"(function (after) {
+  var t = window.__augurTap;
+  if (!t) return null;
+  if (t.n < after) after = 0;
+  t.frames = t.frames.filter(function (f) { return f[0] > after; });
+  return { n: t.n, text: t.frames.map(function (f) { return f[1]; }).join('\n') };
+})(AFTER)"#;
+
+/// Watches the chat while a bet or time call waits for the bot: the chat page's live connection each look, Kick's
+/// history every `HISTORY_EVERY` looks (and the first) for when the tap has nothing (the chat page loading, or a
+/// WebView it doesn't reach).
+struct ChatWatch {
+    /// the last frame read from the tap
+    after: u64,
+    looks: u32,
+}
+
+impl ChatWatch {
+    fn new() -> Self {
+        ChatWatch { after: 0, looks: 0 }
+    }
+
+    fn look(&mut self, app: &AppHandle, chan: &kick::Channel, lines: &mut Vec<Line>) {
+        merge(lines, self.tapped(app));
+        if self.looks.is_multiple_of(HISTORY_EVERY) {
+            if let Ok(more) = kick::history(chan.id) {
+                merge(lines, more);
+            }
+        }
+        self.looks += 1;
+    }
+
+    fn tapped(&mut self, app: &AppHandle) -> Vec<Line> {
+        let Some(w) = app.get_webview(CHAT) else { return vec![] };
+        let Some(v) = eval(&w, TAP_READ.replace("AFTER", &self.after.to_string()), Duration::from_secs(2)) else { return vec![] };
+        self.after = v["n"].as_u64().unwrap_or(0);
+        kick::parse_frames(v["text"].as_str().unwrap_or_default())
+    }
+}
+
 fn set_phase(app: &AppHandle, shared: &Shared, phase: &str, msg: &str, command: &str, until: Option<u64>, bet: Option<AutoBet>) {
     let mut v = shared.auto.lock().unwrap();
     if v.phase == phase && v.message == msg && v.command == command && v.countdown_until == until && v.bet == bet {
@@ -1115,13 +1187,12 @@ fn bet_now(
     finish(app, shared, conn, id);
     let user = v.user.clone().unwrap_or_default();
     let end = Instant::now() + CONFIRM_FOR;
+    let mut watch = ChatWatch::new();
     let mut seen: Option<Line> = None;
     while Instant::now() < end {
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(LOOK_EVERY);
         let Some(c) = &chan else { break };
-        if let Ok(more) = kick::history(c.id) {
-            merge(&mut lines, more);
-        }
+        watch.look(app, c, &mut lines);
         if seen.is_none() {
             // Kick's id for the line when its send said, else yours with the command's text
             let found = match &line_id {
@@ -1233,12 +1304,11 @@ fn time_call(
     }
     let user = v.user.clone().unwrap_or_default();
     let end = Instant::now() + CONFIRM_FOR;
+    let mut watch = ChatWatch::new();
     while Instant::now() < end {
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(LOOK_EVERY);
         let Some(c) = chan else { break };
-        if let Ok(more) = kick::history(c.id) {
-            merge(&mut lines, more);
-        }
+        watch.look(app, c, &mut lines);
         if let Some(r) = autobet::bot_answer(&lines, &user, command, sent_at) {
             let _ = autobet::set_time(conn, id, None, None, "confirmed", Some(&r.content));
             notify(app, "Time call in ✓", &format!("{command} ({line}s line) · {}", r.content.chars().take(80).collect::<String>()));

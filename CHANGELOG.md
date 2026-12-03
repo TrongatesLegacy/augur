@@ -2,7 +2,11 @@
 
 Augur is in beta, so versions start with 0. Every update raises the last number (0.1.0 → 0.1.1 → 0.1.2 …). The middle number only goes up for a big milestone. Version 1.0 will be the first finished release.
 
-## 0.1.42 (current)
+## 0.1.43 (current)
+- Time calls are confirmed: the bot's answer is read where Kick now puts it, and the chat is read live while waiting
+- History says whether a time call was on a fixed-rate or a pool-share bet
+
+## 0.1.42
 - A data-review skill for deep checks across all of Augur's data
 - Auto bet calls the fight's length after each bet and scores it in History, and sits out your own duels under 80%
 - The data review reports how Augur's time calls scored

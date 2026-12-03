@@ -355,9 +355,9 @@ pub fn set_time(conn: &Connection, id: i64, command: Option<&str>, line: Option<
 
 /// Scores the time calls whose fights have settled (and, for a won bet, whose payout is in your picks list): right,
 /// wrong, level or bet lost, and what each added. The rule (a right call doubles the fixed-rate profit, a wrong one
-/// halves it) is checked against the payout on bets without a pool share, where the payout is the fixed rate alone;
-/// on pool-share bets the share hides it, so what it added is the rule's. Returns what's worth a line in Augur's log:
-/// a payout that didn't match the rule, and what a K.O. on the line paid (the bot never said).
+/// halves it: "1.5x and 1.13x" on a 1.25x bet) is checked against the payout where nothing else is in it; a pool share
+/// hides it, so what it added is then the rule's. Returns what's worth a line in Augur's log: a payout short of the
+/// rule (the time call not paid as the bot said), and what a K.O. on the line paid (the bot never said).
 pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
     let mut st = conn.prepare(
         "SELECT a.id, a.side, a.amount, a.reply, a.time_command, a.time_line, d.winner, d.ko, a.home_pal, a.away_pal,
@@ -404,28 +404,32 @@ pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
             "wrong" => -(fixed / 2),
             _ => 0, // assumed: a K.O. on the line changes nothing
         };
-        if reply.to_lowercase().contains("pool share") {
-            let check = if outcome == "level" {
-                "by the rule (a pool share hides the payout); a K.O. on the line assumed to change nothing"
-            } else {
-                "by the rule: a pool share hides the payout"
-            };
-            save(outcome, rule, check)?;
-            continue;
-        }
+        // a pool share only ever adds, and it can come even when the reply showed none (the pool fills after the bet),
+        // so a payout above the rule is a pool share and one below it is a time call not paid as the bot said
+        let shared = reply.to_lowercase().contains("pool share");
         let paid = result - fixed;
-        let check = if outcome == "level" {
-            notes.push(format!("time call on {fight}: a K.O. on the line ({ko}, {line}s) paid {paid:+} over the fixed rate"));
-            format!("a K.O. on the line paid {paid:+} over the fixed rate")
-        } else if (paid - rule).abs() <= 2 {
-            "paid as the rule says".to_string()
-        } else {
+        let (extra, check) = if paid < rule - 2 {
             notes.push(format!(
-                "time call on {fight}: {outcome}, paid {paid:+} over the fixed rate where the rule says {rule:+} ({result:+} on {amount} at {rate}x)"
+                "time call on {fight}: {outcome}, paid {paid:+} over the fixed rate where the rule says {rule:+}{} ({result:+} on {amount} at {rate}x)",
+                if shared { " even with its pool share" } else { "" }
             ));
-            format!("paid {paid:+} where the rule says {rule:+}")
+            // with a pool share in it, what's over the fixed rate is mostly the share: the call added no more than a
+            // loss shown, and nothing that shows
+            (
+                if shared { 0.min(paid) } else { paid },
+                format!("paid {paid:+} where the rule says {rule:+}: the time call doesn't look paid"),
+            )
+        } else if (paid - rule).abs() <= 2 {
+            if outcome == "level" {
+                notes.push(format!("time call on {fight}: a K.O. on the line ({ko}, {line}s) paid {paid:+} over the fixed rate"));
+            }
+            (paid, "paid as the rule says".to_string())
+        } else if shared {
+            (rule, "by the rule: a pool share hides the payout".to_string())
+        } else {
+            (rule, "by the rule: the payout has a pool share the reply didn't show (the pool filled after the bet)".to_string())
         };
-        save(outcome, paid, &check)?;
+        save(outcome, extra, &check)?;
     }
     Ok(notes)
 }
@@ -436,14 +440,17 @@ pub fn fixed_rate(reply: &str) -> Option<f64> {
     re.captures(reply)?[1].parse().ok()
 }
 
-/// The bot's answer to a command of yours sent at `sent_at`: a reply from someone else to your line with its text.
+/// The bot's answer to a command of yours sent at `sent_at`: a reply from someone else to your line, found by your
+/// line's id or, with your line gone, by who and what it answers.
 pub fn bot_answer<'a>(lines: &'a [Line], user: &str, command: &str, sent_at: u64) -> Option<&'a Line> {
     let user = user.trim().to_lowercase();
+    let mine = sent_line(lines, &user, command, sent_at).map(|l| l.id.as_str());
     lines.iter().find(|l| {
         l.at + SLACK_MS >= sent_at
             && l.user != user
-            && l.reply_to_user.as_deref() == Some(user.as_str())
-            && l.reply_to_content.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case(command.trim()))
+            && (l.reply_to.is_some() && l.reply_to.as_deref() == mine
+                || l.reply_to_user.as_deref() == Some(user.as_str())
+                    && l.reply_to_content.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case(command.trim())))
     })
 }
 
@@ -1225,13 +1232,15 @@ mod tests {
         let conn = crate::db::open_memory().unwrap();
         // (winner, K.O., reply, command, line, your result on the bet)
         type Fight<'a> = (&'a str, &'a str, &'a str, &'a str, u32, Option<i64>);
-        let fights: [Fight; 6] = [
+        let fights: [Fight; 8] = [
             ("home", "0:15", DOUBLES, "!t u", 20, Some(2500)),  // right: 1,250 fixed doubled
             ("home", "0:25", DOUBLES, "!t u", 20, Some(625)),   // wrong: halved
             ("home", "0:20", DOUBLES, "!t u", 20, Some(1250)),  // on the line: paid as without
             ("away", "0:15", DOUBLES, "!t u", 20, Some(-5000)), // the bet lost
             ("home", "0:15", POOL, "!t u", 22, Some(3000)),     // a pool share hides it: the rule's 125
-            ("home", "0:15", DOUBLES, "!t u", 20, Some(1800)),  // paid other than the rule
+            ("home", "0:15", DOUBLES, "!t u", 20, Some(1800)),  // paid short of the rule
+            ("home", "0:15", DOUBLES, "!t u", 20, Some(4295)),  // a pool share the reply didn't show: the rule's
+            ("home", "0:15", POOL, "!t u", 22, Some(150)),      // short of the rule even with its share: not paid
         ];
         for (i, (winner, ko, reply, command, line, result)) in fights.iter().enumerate() {
             let n = i as i64 + 1;
@@ -1249,17 +1258,29 @@ mod tests {
             .unwrap();
         }
         let notes = score_time_calls(&conn).unwrap();
-        assert_eq!(notes.len(), 2, "the K.O. on the line and the payout off the rule: {notes:?}");
+        assert_eq!(notes.len(), 3, "the K.O. on the line and the payouts short of the rule: {notes:?}");
         assert!(notes[0].contains("on the line") && notes[1].contains("where the rule says +1250"), "{notes:?}");
-        let got: Vec<_> = (1..=6)
+        assert!(notes[2].contains("even with its pool share"), "{notes:?}");
+        let got: Vec<_> = (1..=8)
             .map(|n| {
                 let b = for_call(&conn, n).unwrap().unwrap();
                 (b.time_outcome.unwrap(), b.time_extra.unwrap())
             })
             .collect();
-        let want = [("right", 1250), ("wrong", -625), ("level", 0), ("bet lost", 0), ("right", 125), ("right", 550)];
+        let want = [
+            ("right", 1250),
+            ("wrong", -625),
+            ("level", 0),
+            ("bet lost", 0),
+            ("right", 125),
+            ("right", 550),
+            ("right", 1250),
+            ("right", 0),
+        ];
         assert_eq!(got, want.map(|(o, x)| (o.to_string(), x)));
         assert!(for_call(&conn, 5).unwrap().unwrap().time_check.unwrap().contains("pool share hides"));
+        assert!(for_call(&conn, 7).unwrap().unwrap().time_check.unwrap().contains("the reply didn't show"));
+        assert!(for_call(&conn, 8).unwrap().unwrap().time_check.unwrap().contains("doesn't look paid"));
         assert_eq!(score_time_calls(&conn).unwrap(), Vec::<String>::new(), "each is scored once");
         assert_eq!(fixed_rate("you get 5650 (1.13x) [own-pal rate 1.13x not 1.25x]"), Some(1.13));
     }
@@ -1280,5 +1301,25 @@ mod tests {
         assert_eq!(bot_answer(&lines, "Player-01", "!T U", 99_000).map(|l| l.id.as_str()), Some("2"));
         assert!(bot_answer(&lines, "player-01", "!t o", 99_000).is_none(), "the other side isn't this call");
         assert!(bot_answer(&lines, "player-01", "!t u", 200_000).is_none(), "an older answer isn't this call");
+        // by your line's id alone, when the reply doesn't say who it answers
+        let by_id = vec![lines[0].clone(), Line { reply_to_user: None, reply_to_content: None, ..lines[1].clone() }];
+        assert_eq!(bot_answer(&by_id, "player-01", "!t u", 99_000).map(|l| l.id.as_str()), Some("2"));
+    }
+
+    /// Kick's replies as they really come, from the history and the live connection: the bot's answer is found.
+    #[test]
+    fn finds_the_bots_answer_in_kicks_real_replies() {
+        let page = |n: &str| std::fs::read_to_string(format!("{}/tests/pages/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        for lines in [kick::parse_history(&page("kick-history.json")).unwrap(), kick::parse_frames(&page("kick-frames.txt"))] {
+            let sent = lines.iter().find(|l| l.content == "!t u").unwrap();
+            let mut gone = lines.clone();
+            gone.retain(|l| l.content != "!t u");
+            for lines in [&lines, &gone] {
+                let answer = bot_answer(lines, "Player-01", "!t u", sent.at).expect("the bot answered");
+                assert!(answer.content.starts_with("time call UNDER"));
+            }
+        }
+        let frames = kick::parse_frames(&page("kick-frames.txt"));
+        assert!(bot_took(&frames, "player-01", "!h all", frames[0].at).is_some_and(|r| r.content.starts_with("5000 on HOME")));
     }
 }

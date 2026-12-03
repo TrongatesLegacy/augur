@@ -57,9 +57,11 @@ function render() {
   const { view, settings } = state;
   const p = view?.prediction;
   const today = view?.today || [0, 0];
+  // what your bets settled today made, beside the calls
+  const profit = view?.today_profit;
   const u = state.update;
   const upd = u?.latest && u.ready ? `<div class="tup"><span>✦ Augur <b>${esc(u.latest.version)}</b> is ready</span><button id="tu">${u.installing ? 'Restarting…' : 'Restart to update'}</button></div>` : '';
-  const foot = upd + `<div class="ft"><span>Today <b>${fmt(today[0])}/${fmt(today[1])}</b>${today[1] ? ` · ${pct(today[0] / today[1])}` : ''}</span><span class="fb"><button id="open">Open Augur ›</button><button id="quit" class="qt" title="Quit Augur" aria-label="Quit Augur"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></span></div>`;
+  const foot = upd + `<div class="ft"><span>Today <b>${fmt(today[0])}/${fmt(today[1])}</b>${today[1] ? ` · ${pct(today[0] / today[1])}` : ''}${profit == null ? '' : ` · <b class="${profit >= 0 ? 'ok' : 'bad'}">${signed(profit)}</b>`}</span><span class="fb"><button id="open">Open Augur ›</button><button id="quit" class="qt" title="Quit Augur" aria-label="Quit Augur"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></span></div>`;
   const card = autoCard(state.auto);
   if (!p) {
     el.innerHTML = quiet(view, card) + foot;

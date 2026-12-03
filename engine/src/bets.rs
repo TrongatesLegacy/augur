@@ -135,6 +135,18 @@ pub fn odds(conn: &Connection) -> Result<Odds> {
 }
 
 /// Your profile as the last import read it (balance, predictions, duels, spending, titles), and when (ms).
+/// What your settled bets made on `day` (YYYY-MM-DD, as calls are dated: by their duel, or when the bet was read for
+/// one not linked to its duel yet). None when no bet has settled that day.
+pub fn profit_on(conn: &Connection, day: &str) -> Result<Option<i64>> {
+    let (n, sum): (i64, Option<i64>) = conn.query_row(
+        "SELECT COUNT(*), SUM(b.result) FROM bets b LEFT JOIN duels d ON d.id = b.duel_id
+         WHERE b.result IS NOT NULL AND COALESCE(date(d.fought_at), date(b.seen_at / 1000, 'unixepoch')) = ?1",
+        [day],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((n > 0).then(|| sum.unwrap_or(0)))
+}
+
 pub fn account_page(conn: &Connection) -> Option<(site::AccountPage, u64)> {
     let page = serde_json::from_str(&db::meta_get(conn, "account_page").ok().flatten()?).ok()?;
     let at = db::meta_get(conn, "account_page_at").ok().flatten()?.parse().ok()?;
@@ -630,6 +642,30 @@ mod tests {
         assert_eq!(
             got,
             vec![(None, 1, 1, 1, 100, 100, 0, 0), (Some("scaled"), 3, 4, 2, -200, -500, 0, 0), (Some("max"), 7, 8, 2, -200, 300, 300, 1),]
+        );
+    }
+
+    #[test]
+    fn profit_on_a_day() {
+        let conn = crate::db::open_memory().unwrap();
+        conn.execute("INSERT INTO duels (id, fought_at) VALUES (1, '2026-12-02T20:00:00Z')", []).unwrap();
+        let bet = |seq: i64, duel: Option<i64>, result: Option<i64>, seen_ms: i64| {
+            conn.execute(
+                "INSERT INTO bets (seq, duel_id, stake, result, seen_at) VALUES (?1, ?2, 500, ?3, ?4)",
+                rusqlite::params![seq, duel, result, seen_ms],
+            )
+            .unwrap()
+        };
+        assert_eq!(profit_on(&conn, "2026-12-02").unwrap(), None, "nothing settled yet");
+        bet(1, Some(1), Some(600), 0);
+        // read on the 3rd, but its duel was the 2nd's
+        bet(2, None, Some(-500), 1_796_256_000_000);
+        bet(3, None, None, 1_796_256_000_000);
+        assert_eq!(profit_on(&conn, "2026-12-02").unwrap(), Some(600));
+        assert_eq!(
+            profit_on(&conn, "2026-12-03").unwrap(),
+            Some(-500),
+            "an unlinked bet goes by when it was read; an open one doesn't count"
         );
     }
 }

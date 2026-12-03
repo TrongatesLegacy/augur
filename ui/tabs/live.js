@@ -6,22 +6,22 @@ import { headline, tape, waterfall } from '../lib/callparts.js';
 import { streamChip, viewReads, wireShots } from '../lib/shots.js';
 import { moments, projectedGap, wireWorm, worm } from '../lib/worm.js';
 import { copyText } from '../lib/clipboard.js';
-import { esc, feedProblem, fmt, pct, short } from '../lib/format.js';
+import { esc, feedProblem, fmt, pct, short, signed } from '../lib/format.js';
 import { SHORT, face, orb, pickVoice, voiceLine, whyLine } from '../lib/pal.js';
 import { betCommand } from '../lib/stake.js';
 import { columns, empty, icon, ring, signedBar } from '../lib/viz.js';
 
 // the queue. Off air it's a panel of its own; with a duel up it sits compact under the chat line, two to a row
-function upNext(live, compact) {
+function upNext(live, compact, chips = 3) {
   const q = live?.queue || [];
   // during a duel: a strip in the top bar, the next few as chips (pals show at the bell)
   if (compact)
     return `<div class="unstrip ml" title="Pals show at the bell"><span class="label">Up next</span>${
       q.length
         ? q
-            .slice(0, 3)
+            .slice(0, chips)
             .map((x) => `<span class="unc" title="${esc(x.home)} vs ${esc(x.away)}"><i>#${x.pos}</i><span>${esc(x.home)}</span><em>vs</em><span>${esc(x.away)}</span></span>`)
-            .join('') + (q.length > 3 ? `<span class="small">+${q.length - 3}</span>` : '')
+            .join('') + (q.length > chips ? `<span class="small">+${q.length - chips}</span>` : '')
         : '<span class="small">nothing queued</span>'
     }</div>`;
   const body = q.length
@@ -162,12 +162,18 @@ export function render(app) {
     wireShots(main);
   };
   const p = live?.prediction;
+  // today at a glance, beside the title: the calls right of those settled, and what your bets made
+  const [right, total] = live?.today || [0, 0];
+  const profit = live?.today_profit;
+  const today =
+    (total ? `<div class="pill tday" title="Today’s calls right"><span>Today <b>${fmt(right)}/${fmt(total)}</b> · ${pct(right / total)}</span></div>` : '') +
+    (profit == null ? '' : `<div class="pill tday ${profit >= 0 ? 'ok' : 'bad'}" title="What your bets made today"><span>${signed(profit)}</span></div>`);
   // the live loop stalled this session: fights went uncalled, said beside the status until Augur restarts
   const stalled = live?.stalled ? `<div class="pill ml warn" title="${esc(live.stalled)}"><span class="dot bad"></span>Missed calls</div>` : '';
-  const status = stalled + (live?.error
+  const status = today + stalled + (live?.error
     ? `<div class="pill ml" title="${esc(live.error)}"><span class="dot idle"></span>${feedProblem(live.error)[0]}</div>`
     : p
-      ? `${upNext(live, true)}<div class="pill"><span class="dot"></span>${live.live ? 'Fight on' : 'Picks open'}</div>`
+      ? `${upNext(live, true, today ? 2 : 3)}<div class="pill"><span class="dot"></span>${live.live ? 'Fight on' : 'Picks open'}</div>`
       : `<div class="pill ml"><span class="dot idle"></span>${esc(live?.title || 'Waiting')}</div>`);
   if (!p) {
     const r = live?.last_result;

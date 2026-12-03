@@ -44,6 +44,8 @@ pub struct LiveView {
     pub error: Option<String>,
     /// today's calls: (right, total)
     pub today: (usize, usize),
+    /// what your bets settled today made (None: none settled yet)
+    pub today_profit: Option<i64>,
     /// a fresh install that hasn't chosen yet: import a backup, or start fresh
     pub first_run: bool,
     /// between duels and off air: how the last stream went

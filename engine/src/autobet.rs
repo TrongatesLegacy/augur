@@ -436,14 +436,17 @@ pub fn fixed_rate(reply: &str) -> Option<f64> {
     re.captures(reply)?[1].parse().ok()
 }
 
-/// The bot's answer to a command of yours sent at `sent_at`: a reply from someone else to your line with its text.
+/// The bot's answer to a command of yours sent at `sent_at`: a reply from someone else to your line, found by your
+/// line's id or, with your line gone, by who and what it answers.
 pub fn bot_answer<'a>(lines: &'a [Line], user: &str, command: &str, sent_at: u64) -> Option<&'a Line> {
     let user = user.trim().to_lowercase();
+    let mine = sent_line(lines, &user, command, sent_at).map(|l| l.id.as_str());
     lines.iter().find(|l| {
         l.at + SLACK_MS >= sent_at
             && l.user != user
-            && l.reply_to_user.as_deref() == Some(user.as_str())
-            && l.reply_to_content.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case(command.trim()))
+            && (l.reply_to.is_some() && l.reply_to.as_deref() == mine
+                || l.reply_to_user.as_deref() == Some(user.as_str())
+                    && l.reply_to_content.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case(command.trim())))
     })
 }
 
@@ -1280,5 +1283,25 @@ mod tests {
         assert_eq!(bot_answer(&lines, "Player-01", "!T U", 99_000).map(|l| l.id.as_str()), Some("2"));
         assert!(bot_answer(&lines, "player-01", "!t o", 99_000).is_none(), "the other side isn't this call");
         assert!(bot_answer(&lines, "player-01", "!t u", 200_000).is_none(), "an older answer isn't this call");
+        // by your line's id alone, when the reply doesn't say who it answers
+        let by_id = vec![lines[0].clone(), Line { reply_to_user: None, reply_to_content: None, ..lines[1].clone() }];
+        assert_eq!(bot_answer(&by_id, "player-01", "!t u", 99_000).map(|l| l.id.as_str()), Some("2"));
+    }
+
+    /// Kick's replies as they really come, from the history and the live connection: the bot's answer is found.
+    #[test]
+    fn finds_the_bots_answer_in_kicks_real_replies() {
+        let page = |n: &str| std::fs::read_to_string(format!("{}/tests/pages/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        for lines in [kick::parse_history(&page("kick-history.json")).unwrap(), kick::parse_frames(&page("kick-frames.txt"))] {
+            let sent = lines.iter().find(|l| l.content == "!t u").unwrap();
+            let mut gone = lines.clone();
+            gone.retain(|l| l.content != "!t u");
+            for lines in [&lines, &gone] {
+                let answer = bot_answer(lines, "Player-01", "!t u", sent.at).expect("the bot answered");
+                assert!(answer.content.starts_with("time call UNDER"));
+            }
+        }
+        let frames = kick::parse_frames(&page("kick-frames.txt"));
+        assert!(bot_took(&frames, "player-01", "!h all", frames[0].at).is_some_and(|r| r.content.starts_with("5000 on HOME")));
     }
 }

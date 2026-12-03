@@ -142,7 +142,7 @@ function modelPage(s) {
     <div class="stackc">
       ${own ? `<div class="panel"><div class="ph"><h3>Learned on real calls</h3></div>${inputs(ON_CALLS)}
         ${row('Start again', 'copy what the model has learned into these values', '<button class="btn ghost" id="mcopy">Use the learned values</button>')}</div>` : ''}
-      <div class="panel"><div class="ph"><h3>How it learns</h3></div><div class="small" style="line-height:1.7">
+      <div class="panel"><div class="ph"><h3>How it learns</h3></div><div class="small lh">
       Types, move power and records learn from every past duel; the stat settings, cooldown passives and the pal rank wait for real calls, which see each pal's actual stats (and the rank it had then). The newest quarter of each is held back to check a change, so it can't just memorise the past. Learning carries on while you use your own settings.</div></div>
     </div>
   </div>`;
@@ -153,7 +153,7 @@ function account(s, acct) {
     <div class="panel"><div class="ph"><h3>PalDuels</h3><span>optional</span></div>
       ${row('Sign-in', `${acct.signed_in ? `Signed in${acct.name ? ' as <b>' + esc(acct.name) + '</b>' : ''}. ` : ''}Reads your picks, balance and pal box. It never picks for you unless you turn on Auto bet, and spends credits only on a reroll you confirm in You › Pals.`, acct.signed_in ? '<button class="btn ghost" id="so">Sign out</button>' : '<button class="btn" id="si">Sign in</button>')}
       ${row('Your Kick name', 'for your pal box and rivals; public, no sign-in needed', `<input type="text" data-n="kick_name" value="${esc(s.kick_name)}" placeholder="TrongatesLegacy">`)}</div>
-    <div class="panel"><div class="ph"><h3>Kept safe</h3></div><div class="small" style="line-height:1.7">
+    <div class="panel"><div class="ph"><h3>Kept safe</h3></div><div class="small lh">
       The sign-in saves only the site's session cookie, never your password, encrypted with ${navigator.userAgent.includes('Windows') ? 'Windows (DPAPI)' : 'your Mac’s Keychain'}. It stays on this computer: sync doesn’t carry it, so sign in once on each.</div></div>
   </div>`;
 }
@@ -169,17 +169,19 @@ function autobetPage(s, v) {
     ? row('Kick', `Signed in${v.user ? ` as <b>${esc(v.user)}</b>` : ''}. The chat on Live uses this sign-in; Augur never sees your password and keeps no copy of it.`, '<button class="btn ghost" id="kso">Sign out</button>')
     : row('Kick', 'Sign in to see the stream’s chat on Live and bet there. Augur never sees your password.', '<button class="btn" id="ksi">Sign in to Kick</button>');
   return `<div class="sg">
-    <div style="display:grid;gap:14px;align-content:start">
+    <div class="scol">
       <div class="panel"><div class="ph"><h3>Auto bet</h3>${toggle('data-ab="enabled"', a.enabled, 'Auto bet')}</div>
         <div class="small" style="margin-bottom:8px">Augur types its bet into the stream’s Kick chat by itself, once per fight, with a countdown you can cancel. Arm it for each session on Live or from the tray, or have it arm when Augur starts. These settings sync with your other computers; being on and arming at start don’t.${v?.other ? ` <span class="bad">${esc(v.other)} has it on: only one computer should bet.</span>` : ''}</div>
         ${kick}
         ${row('The stream’s channel', 'its Kick name, as in kick.com/&lt;name&gt;', `<input type="text" data-abn="channel" value="${esc(a.channel)}" placeholder="channel name" spellcheck="false">`)}
         ${row('Arm when Augur starts', 'otherwise arm it each session on Live or from the tray', toggle('data-ab="arm_at_start"', a.arm_at_start, 'Arm when Augur starts'))}
         ${row('Test mode', `types the bets into your own chat${v?.user || s.kick_name ? ` (${esc(v?.user || s.kick_name)})` : ''} instead: everything runs, nothing is bet`, toggle('data-ab="test_mode"', a.test_mode, 'Test mode'))}</div>
-      <div class="panel"><div class="ph"><h3>Never twice</h3></div><div class="small" style="line-height:1.7">
-        Each fight is claimed before anything is typed, so a restart or a second look can’t bet it again, and nothing is ever retried: a bet Augur can’t confirm is marked unconfirmed, not sent again. It stands down when you’ve bet on the fight yourself (your own <b>!h</b>/<b>!a</b> in chat, or in your picks list), when you’re typing in the chat, and when another computer has auto betting on.</div></div>
+      <div class="panel"><div class="ph"><h3>Limits a day</h3></div>
+        ${num('max_bets_per_day', 'Bets', 'auto bets at most', 'a day', 1, 500)}
+        ${num('max_credits_per_day', 'Credits', 'staked by auto bets at most', 'a day', 100, 100000000)}
+        <div class="small foot">The stake is Staking’s suggestion, or the default bet when stats are hidden. Test bets don’t count.${v?.today?.[0] ? ` Today: ${fmt(v.today[0])} bet${v.today[0] === 1 ? '' : 's'}, ${fmt(v.today[1])} credits.` : ''}</div></div>
     </div>
-    <div style="display:grid;gap:14px;align-content:start">
+    <div class="scol">
       <div class="panel"><div class="ph"><h3>When to bet</h3></div>
         ${num('min_chance', 'Lowest chance', 'sit out calls under this', '%', 50, 99, true)}
         ${row('Read the stream', 'logged out, for the stats the site hides till the bell', toggle('data-ab="read_stream"', a.read_stream, 'Read the stream'))}
@@ -188,10 +190,8 @@ function autobetPage(s, v) {
         ${num('countdown_secs', 'Countdown', 'on Live, with Cancel, before it bets', 'seconds', 0, 30)}
         ${num('latest_secs', 'No later than', 'after picks open, so it doesn’t miss the lock', 'seconds', 10, 600)}
         <div class="small foot">${win}</div></div>
-      <div class="panel"><div class="ph"><h3>Limits a day</h3></div>
-        ${num('max_bets_per_day', 'Bets', 'auto bets at most', 'a day', 1, 500)}
-        ${num('max_credits_per_day', 'Credits', 'staked by auto bets at most', 'a day', 100, 100000000)}
-        <div class="small foot">The stake is Staking’s suggestion, or the default bet when stats are hidden. Test bets don’t count.${v?.today?.[0] ? ` Today: ${fmt(v.today[0])} bet${v.today[0] === 1 ? '' : 's'}, ${fmt(v.today[1])} credits.` : ''}</div></div>
+      <div class="panel"><div class="ph"><h3>Never twice</h3></div><div class="small lh">
+        Each fight is claimed before anything is typed, so a restart or a second look can’t bet it again, and nothing is ever retried: a bet Augur can’t confirm is marked unconfirmed, not sent again. It stands down when you’ve bet on the fight yourself (your own <b>!h</b>/<b>!a</b> in chat, or in your picks list), when you’re typing in the chat, and when another computer has auto betting on.</div></div>
     </div>
   </div>`;
 }
@@ -213,7 +213,7 @@ function timeCallPage(s, v) {
       ${num('time_gap_secs', 'Wait after slow mode', 'on top of the chat’s slow mode, as Kick says it', 0, 30)}
       ${num('time_unknown_gap_secs', 'Wait if Kick can’t say', 'when slow mode can’t be looked up', 0, 60)}
       ${num('time_latest_secs', 'No later than', 'after picks open, so it doesn’t miss the lock', 10, 600)}</div>
-    <div class="panel"><div class="ph"><h3>How it works</h3></div><div class="small" style="line-height:1.7">
+    <div class="panel"><div class="ph"><h3>How it works</h3></div><div class="small lh">
       Once the bot confirms an auto bet, its reply offers a time call: <b>!t u</b> or <b>!t o</b> against a line in seconds of fight. If the bet wins, a right time call doubles its fixed-rate profit and a wrong one halves it; a lost bet pays nothing either way. Augur sends it once, after the chat’s slow mode, and never again.<br><br>
       ${record}<br><br>
       The line has had nothing to do with the fight so far, and favourites win fast, so under has been right more often. History and the data review keep score.</div></div>
@@ -290,7 +290,7 @@ function updates(s, u) {
   // the changelog built into this version, newest first (hidden while the "Updated to" card lists what just changed)
   const history = parseChangelog(u.changelog).slice(0, 6);
   return `<div class="sg">
-    <div style="display:grid;gap:14px;align-content:start">
+    <div class="scol">
       <div class="panel uhero">${h.ring}<div class="uh"><span class="label">Augur ${esc(u.current)}</span><b>${h.title}</b><small>${h.sub}</small></div>
         <div class="ua">${h.act}<button class="btn ghost" id="uc" ${u.checking || u.progress || u.installing ? 'disabled' : ''}>Check now</button></div></div>
       <div class="panel col grow">

@@ -1698,6 +1698,19 @@ fn every_tab_renders_headless() {
     }
 }
 
+/// Settings fits the smallest window the app allows (1024x576, `tauri.conf.json`) without the page or a box scrolling:
+/// its rows tighten when the window is shorter than the usual 720.
+#[test]
+fn settings_fit_the_smallest_window() {
+    if !have_chrome() {
+        return;
+    }
+    let r = render_at(serve("index.html", &fixture_data(), MAIN_DRIVER), "main", None, (1024, 576));
+    for tab in ["settings", "staking", "ownmodel", "autobet", "timecall", "sync", "updates", "changelog"] {
+        assert_eq!(r["scrollers"][tab], json!([]), "Settings › {tab} scrolls at 1024x576");
+    }
+}
+
 #[test]
 fn tray_popover_renders_headless() {
     if !have_chrome() {

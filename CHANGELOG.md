@@ -2,7 +2,13 @@
 
 Augur is in beta, so versions start with 0. Every update raises the last number (0.1.0 → 0.1.1 → 0.1.2 …). The middle number only goes up for a big milestone. Version 1.0 will be the first finished release.
 
-## 0.1.41 (current)
+## 0.1.42 (current)
+- A data-review skill for deep checks across all of Augur's data
+- Auto bet calls the fight's length after each bet and scores it in History, and sits out your own duels under 80%
+- The data review reports how Augur's time calls scored
+- Today's calls and profit at the top of Live and in the tray, and a Yesterday range in History
+
+## 0.1.41
 - Stream reads that can't be right are skipped, the self-tuning stops flipping and syncs its log, and auto bet's daily credits rise to 200,000
 
 ## 0.1.40

@@ -39,6 +39,7 @@ python3 -I .claude/skills/data-review/review.py <scratch>/data/augur.db --split 
 | **Stream reads** | Outcomes; misreads and whether the call used them | A misread on a call whose stats came "from the stream", "panel wasn't on the stream" piling up |
 | **Learner** | `learn --dry-run`, the change log | A setting flipping back and forth, a drift with nothing in the held-back calls behind it |
 | **Live loop** | The sync folder's logs | Watchdog restarts on the current version |
+| **Time calls** | What they added by side and outcome; payouts that didn't match the rule; K.O.s on the line; skips (`TIME CALLS SENT`), and Augur's log for the notes | A side losing money, a payout off the rule, a skip reason that keeps coming up. Then compare "Augur decides" with a fight-length model on the real lines |
 | **Site terms** | The bet replies (fixed rate, pool share, side bets such as `!time over/under`) | A new rate or option Augur doesn't use yet |
 
 ## 4. Judge it fairly

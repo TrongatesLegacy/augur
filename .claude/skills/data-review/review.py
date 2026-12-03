@@ -40,6 +40,7 @@ def main():
     stream(con)
     learner(con)
     time_line(con, rows)
+    time_calls(con)
 
 
 # --- loading ---
@@ -216,6 +217,29 @@ def time_line(con, rows):
         print(f"  {label}: {len(rs)}, under {under}, over {over}, level {len(rs) - over - under} (under {under / max(1, over + under):.0%})")
     print(f"  lines quoted: {dict(sorted(Counter(line for line, _, _ in seen).items()))}")
     print(f"  replies offering it: {dict(Counter('doubles or halves' if 'doubles your fixed' in r['ab_reply'] else 'bigger fixed rate' for _, _, r in seen))}")
+
+
+def time_calls(con):
+    """The time calls Augur sent and how they scored (`autobet::score_time_calls`), from 0.1.42 on."""
+    section("TIME CALLS SENT (scored once the fight settles and the payout is read)")
+    cols = {r[1] for r in con.execute("PRAGMA table_info(auto_bets)")}
+    if "time_outcome" not in cols:
+        print("  none: this database is from before time calls")
+        return
+    print("  sent: " + ", ".join(f"{s or 'none'} {n}" for s, n in con.execute(
+        "SELECT time_status, count(*) FROM auto_bets WHERE time_status IS NOT NULL GROUP BY 1")))
+    for side, outcome, n, extra in con.execute("""SELECT time_command, time_outcome, count(*), sum(time_extra) FROM auto_bets
+                                                  WHERE time_outcome IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2"""):
+        print(f"  {side} {outcome:9s} {n:4d}  added {extra or 0:+d}")
+    total = con.execute("SELECT count(*), sum(time_extra) FROM auto_bets WHERE time_outcome IS NOT NULL").fetchone()
+    print(f"  in all: {total[0]} scored, added {total[1] or 0:+d}")
+    print("how each was known (the rule held, paid otherwise, or by the rule where a pool share hides it):")
+    for check, n in con.execute("SELECT time_check, count(*) FROM auto_bets WHERE time_check IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 12"):
+        print(f"  {n:4d}  {check}")
+    print("skipped or not sent, and why:")
+    for note, n in con.execute("""SELECT time_note, count(*) FROM auto_bets WHERE time_status IN ('skipped', 'failed', 'unconfirmed')
+                                  GROUP BY 1 ORDER BY 2 DESC LIMIT 8"""):
+        print(f"  {n:4d}  {note}")
 
 
 # --- helpers ---

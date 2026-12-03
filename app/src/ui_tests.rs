@@ -953,6 +953,9 @@ const MAIN_DRIVER: &str = r#"
         out.callAuto = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply } });
         const timed = { time_status: 'confirmed', time_command: '!t u', time_line: 18, time_outcome: 'right', time_extra: 1250, time_check: 'paid as the rule says' };
         out.callTime = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply, ...timed } });
+        const pool = '1100 on AWAY - if it wins you get 1375 (1.25x) +~200 pool share (1575 total so far, moves until lock), if it loses you get 0';
+        out.callTimePool = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply: pool, ...timed } });
+        out.callTimeLate = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply, ...timed, time_check: "by the rule: the payout has a pool share the reply didn't show" } });
         out.callSkip = await ledger({ ...full, auto_bet: { status: 'skipped', command: full.bet.augur_command, reason: 'you bet on it yourself' } });
         out.callFail = await ledger({ ...full, auto_bet: { status: 'unconfirmed', command: full.bet.augur_command, reason: 'the bot never answered it' } });
         DATA.call_detail = full;
@@ -1215,6 +1218,31 @@ fn long_names_fit() {
     }
 }
 
+/// A call whose auto bet had a time call: the breakdown says so under the K.O., with the kind of bet it was on.
+#[test]
+fn a_time_call_shows_in_the_breakdown() {
+    if !have_chrome() {
+        return;
+    }
+    let mut data = fixture_data();
+    let detail = data.pointer_mut("/call_detail").expect("a call in the fixture");
+    let command = detail["bet"]["augur_command"].clone();
+    detail["bet"]["via"] = json!({ "via": "auto", "status": "confirmed" });
+    detail["auto_bet"] = json!({
+        "status": "confirmed", "command": command, "time_status": "confirmed", "time_command": "!t u", "time_line": 22,
+        "time_outcome": "right", "time_extra": 1250, "time_check": "by the rule: a pool share hides the payout",
+        "reply": "5000 on AWAY - if it wins you get 6250 (1.25x) +~368 pool share (6618 total so far, moves until lock), if it loses you get 0"
+    });
+    let port = serve("index.html", &data, MAIN_DRIVER);
+    let r = render_at(port, "main", None, (1280, 720));
+    assert_eq!(r["errors"], json!([]), "script errors: {}", r["errors"]);
+    if let Some(folder) = std::env::var_os("AUGUR_UI_SHOTS").map(PathBuf::from) {
+        let folder = folder.join("timecall");
+        std::fs::create_dir_all(&folder).unwrap();
+        render(port, "call", Some((&folder, "call")));
+    }
+}
+
 #[test]
 fn every_tab_renders_headless() {
     if !have_chrome() {
@@ -1289,7 +1317,7 @@ fn every_tab_renders_headless() {
         text("betsauto")
     );
     assert!(
-        text("betsauto").contains("time calls 1/1") && text("betsauto").contains("time call !t u 18s line · right +"),
+        text("betsauto").contains("time calls 1/1") && text("betsauto").contains("time call !t u 18s line · fixed · right +"),
         "Your bets shows each time call and what they've added: {}",
         text("betsauto")
     );
@@ -1454,9 +1482,18 @@ fn every_tab_renders_headless() {
     let text_of = |v: &Value| v["text"].as_str().unwrap().to_lowercase();
     let timed = &r["callTime"];
     assert!(
-        timed["cols"] == json!(3) && text_of(timed).contains("19% hp left\n!t u 18s line · right +1,250") && timed["spills"] == json!([]),
-        "the breakdown shows the time call, its line, how it went and what it added: {timed}"
+        timed["cols"] == json!(3)
+            && text_of(timed).contains("19% hp left\n!t u 18s · fixed · right +1,250")
+            && timed["spills"] == json!([]),
+        "the breakdown shows the time call, its line, the kind of bet, how it went and what it added: {timed}"
     );
+    for case in ["callTimePool", "callTimeLate"] {
+        assert!(
+            text_of(&r[case]).contains("!t u 18s · pool · right"),
+            "a pool-share bet says so, even one whose share came later: {}",
+            r[case]
+        );
+    }
     assert!(
         auto["cols"] == json!(3)
             && text_of(auto).contains("your bet\nauto\n")

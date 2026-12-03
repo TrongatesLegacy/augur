@@ -29,24 +29,42 @@ export function viaChip(v) {
   return `<span class="via ${auto ? 'auto' : 'man'}${v.double ? ' dbl' : ''}" title="${esc(title)}${v.double ? '. You and Augur both bet on this fight' : ''}">${auto ? 'Auto' : 'Manual'}${v.double ? ' ×2' : ''}</span>`;
 }
 
-// the time call after an auto bet (autobet::AutoBet's time_ fields), as History says it: the command, the line, and
-// once its fight settles how it went and what it added (how that's known on hover). Null when there wasn't one.
+// the time call after an auto bet (autobet::AutoBet's time_ fields), as History says it: the command, the line, the
+// kind of bet it's on, and once its fight settles how it went and what it added (how that's known on hover). Null when
+// there wasn't one.
 const TIME_OUTCOME = { right: ['right', 'ok'], wrong: ['wrong', 'bad'], level: ['on the line', 'muted'], 'bet lost': ['bet lost', 'muted'] };
 const TIME_STATUS = { waiting: 'waiting', sent: 'sent', confirmed: 'in', unconfirmed: 'no answer', failed: 'not sent', skipped: 'none' };
+const TIME_KIND = {
+  fixed: 'A fixed-rate bet: a right call doubles its fixed-rate profit, a wrong one halves it',
+  pool: 'A pool-share bet: the call moves its fixed rate (1.5x right, 1.13x wrong on a 1.25x bet), and the pool share comes on top',
+  late: 'A pool share came after the bet (the reply showed none): the call moves its fixed rate, and the share comes on top',
+};
+// the reply says which when the bet goes in; a share that came later only shows in the payout (autobet::score_time_calls)
+function timeKind(a) {
+  if (/pool share/i.test(a.reply || '')) return ['pool', TIME_KIND.pool];
+  if (/didn.t show/.test(a.time_check || '')) return ['pool', TIME_KIND.late];
+  return a.reply ? ['fixed', TIME_KIND.fixed] : ['', ''];
+}
 export function timeCall(a) {
   if (!a?.time_status) return null;
   if (!a.time_command) return { cmd: 'none', text: '', tone: 'muted', title: a.time_note || 'No time call' };
-  const line = a.time_line != null ? `${a.time_line}s line` : '';
+  const line = a.time_line != null ? `${a.time_line}s` : '';
   const [word, tone] = TIME_OUTCOME[a.time_outcome] || [TIME_STATUS[a.time_status] || a.time_status, a.time_status === 'failed' ? 'bad' : 'muted'];
   const extra = a.time_extra != null && a.time_outcome !== 'bet lost' ? ` ${signed(a.time_extra)}` : '';
-  const title = [a.time_check, a.time_note].filter(Boolean).join(' · ');
-  return { cmd: a.time_command, text: `${line} · ${word}${extra}`, tone, title };
+  const [kind, kindWhy] = timeKind(a);
+  const title = [line && `The bot's line: a K.O. before or after ${line}`, kindWhy, a.time_check, a.time_note].filter(Boolean).join(' · ');
+  return { cmd: a.time_command, line, kind, text: `${word}${extra}`, tone, title };
 }
+
+// the time call as one line's pieces: its line and kind muted, how it went in its tone. `short` for the breakdown's
+// narrow K.O. column: the line without the word
+export const timeBits = (t, short = false) =>
+  `${esc([t.line && (short ? t.line : `${t.line} line`), t.kind].filter(Boolean).join(' · '))} · <span class="${t.tone}">${esc(t.text)}</span>`;
 
 // one line of auto betting's record: what it did on a fight, and why
 const timeLine = (b) => {
   const t = timeCall(b);
-  return t && t.cmd !== 'none' ? `<small title="${esc(t.title)}">Time call <b>${esc(t.cmd)}</b> ${esc(t.text.split(' · ')[0])} · <span class="${t.tone}">${esc(t.text.split(' · ').slice(1).join(' · '))}</span></small>` : '';
+  return t && t.cmd !== 'none' ? `<small title="${esc(t.title)}">Time call <b>${esc(t.cmd)}</b> ${timeBits(t)}</small>` : '';
 };
 
 export const autoRow = (b) =>

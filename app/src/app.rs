@@ -425,8 +425,10 @@ fn sync_loop(app: AppHandle, shared: Arc<Shared>, gen: u64) {
                     let t = history::tally(&calls, Some(&day));
                     let staking = shared.settings.lock().unwrap().staking.clone();
                     let off_air = if has_duel { None } else { views::off_air(&conn, &staking).ok() };
+                    let profit = bets::profit_on(&conn, &day).ok().flatten();
                     let mut live = shared.live.lock().unwrap();
                     live.today = (t.right, t.total);
+                    live.today_profit = profit;
                     live.off_air = off_air;
                 }
                 let mut live = shared.live.lock().unwrap();

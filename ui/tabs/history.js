@@ -1,4 +1,4 @@
-// History: Augur's own calls (today, this week or all time), calibration and the record by stream; and Your bets:
+// History: Augur's own calls (today, yesterday, this week or all time), calibration and the record by stream; and Your bets:
 // the developer's bets next to Augur's calls and stakes, with missed fights kept apart from deviations. A row with a
 // call opens its breakdown (call.js); Back returns to the list as it was.
 import { autoRow, viaChip } from '../lib/auto.js';
@@ -10,6 +10,7 @@ import * as call from './call.js';
 
 const RANGES = [
   ['today', 'Today'],
+  ['yesterday', 'Yesterday'],
   ['week', 'This week'],
   ['all', 'All time'],
 ];

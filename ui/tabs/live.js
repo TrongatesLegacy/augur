@@ -6,22 +6,22 @@ import { headline, tape, waterfall } from '../lib/callparts.js';
 import { streamChip, viewReads, wireShots } from '../lib/shots.js';
 import { moments, projectedGap, wireWorm, worm } from '../lib/worm.js';
 import { copyText } from '../lib/clipboard.js';
-import { esc, feedProblem, fmt, pct, short } from '../lib/format.js';
+import { esc, feedProblem, fmt, pct, short, shortDay, signed, todayIso } from '../lib/format.js';
 import { SHORT, face, orb, pickVoice, voiceLine, whyLine } from '../lib/pal.js';
 import { betCommand } from '../lib/stake.js';
 import { columns, empty, icon, ring, signedBar } from '../lib/viz.js';
 
 // the queue. Off air it's a panel of its own; with a duel up it sits compact under the chat line, two to a row
-function upNext(live, compact) {
+function upNext(live, compact, chips = 3) {
   const q = live?.queue || [];
   // during a duel: a strip in the top bar, the next few as chips (pals show at the bell)
   if (compact)
     return `<div class="unstrip ml" title="Pals show at the bell"><span class="label">Up next</span>${
       q.length
         ? q
-            .slice(0, 3)
+            .slice(0, chips)
             .map((x) => `<span class="unc" title="${esc(x.home)} vs ${esc(x.away)}"><i>#${x.pos}</i><span>${esc(x.home)}</span><em>vs</em><span>${esc(x.away)}</span></span>`)
-            .join('') + (q.length > 3 ? `<span class="small">+${q.length - 3}</span>` : '')
+            .join('') + (q.length > chips ? `<span class="small">+${q.length - chips}</span>` : '')
         : '<span class="small">nothing queued</span>'
     }</div>`;
   const body = q.length
@@ -162,12 +162,21 @@ export function render(app) {
     wireShots(main);
   };
   const p = live?.prediction;
+  // the day at a glance, beside the title: the calls right of those settled, and what your bets made. Off air, the last
+  // stream's (today's, if there was one today)
+  const last = !p ? live?.off_air?.last_stream : null;
+  const [right, total] = last ? [last[1], last[2]] : live?.today || [0, 0];
+  const profit = last ? live.off_air.last_profit : live?.today_profit;
+  const when = !last || last[0] === todayIso() ? 'Today' : `Last stream · ${shortDay(last[0])}`;
+  const today =
+    (total ? `<div class="pill tday" title="${when === 'Today' ? 'Today’s' : 'The last stream’s'} calls right"><span>${esc(when)} <b>${fmt(right)}/${fmt(total)}</b> · ${pct(right / total)}</span></div>` : '') +
+    (profit == null ? '' : `<div class="pill tday ${profit >= 0 ? 'ok' : 'bad'}" title="What your bets made ${when === 'Today' ? 'today' : 'that day'}"><span>${signed(profit)}</span></div>`);
   // the live loop stalled this session: fights went uncalled, said beside the status until Augur restarts
   const stalled = live?.stalled ? `<div class="pill ml warn" title="${esc(live.stalled)}"><span class="dot bad"></span>Missed calls</div>` : '';
-  const status = stalled + (live?.error
+  const status = today + stalled + (live?.error
     ? `<div class="pill ml" title="${esc(live.error)}"><span class="dot idle"></span>${feedProblem(live.error)[0]}</div>`
     : p
-      ? `${upNext(live, true)}<div class="pill"><span class="dot"></span>${live.live ? 'Fight on' : 'Picks open'}</div>`
+      ? `${upNext(live, true, today ? 2 : 3)}<div class="pill"><span class="dot"></span>${live.live ? 'Fight on' : 'Picks open'}</div>`
       : `<div class="pill ml"><span class="dot idle"></span>${esc(live?.title || 'Waiting')}</div>`);
   if (!p) {
     const r = live?.last_result;
@@ -179,11 +188,16 @@ export function render(app) {
     const ls = o?.last_stream;
     const day = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
     const all = o?.all_time?.[1] ? o.all_time[0] / o.all_time[1] : null;
+    // the bars compare like for like on Augur's calls; every bet that day (the pill at the top) when that's different
+    const allBets =
+      o?.last_profit != null && o.last_profit !== o.last_bets?.[0]
+        ? `<div class="small">All your bets that day: <b class="${o.last_profit >= 0 ? 'ok' : 'bad'}">${signed(o.last_profit)}</b>${o.last_bets ? ', with fights Augur didn’t call' : ''}</div>`
+        : '';
     const stream = ls
       ? `<div class="panel col"><div class="ph"><h3>${between ? 'Today' : 'Last stream'}</h3><span>${esc(day(ls[0]))}</span></div>
           <div class="yrow">${ring(ls[1] / ls[2], { size: 84, sub: 'right' })}
             <div class="ycol"><div class="qn big"><b style="font-size:${Math.min(46, 330 / (fmt(ls[1]).length + 0.6 * (fmt(ls[2]).length + 1))).toFixed(1)}px">${fmt(ls[1])}<i>/${fmt(ls[2])}</i></b></div><span class="small">best run ${fmt(ls[3])}${o.all_time[1] ? ` · all time ${fmt(o.all_time[0])}/${fmt(o.all_time[1])}` : ''}</span></div></div>
-          ${o.last_bets ? `<div class="lsb">${signedBar('You', o.last_bets[0], Math.max(Math.abs(o.last_bets[0]), Math.abs(o.last_bets[1]), 1))}${signedBar('Following Augur', o.last_bets[1], Math.max(Math.abs(o.last_bets[0]), Math.abs(o.last_bets[1]), 1))}</div>` : ''}</div>`
+          ${o.last_bets ? `<div class="lsb">${signedBar('You, on its calls', o.last_bets[0], Math.max(Math.abs(o.last_bets[0]), Math.abs(o.last_bets[1]), 1))}${signedBar('Following Augur', o.last_bets[1], Math.max(Math.abs(o.last_bets[0]), Math.abs(o.last_bets[1]), 1))}</div>` : ''}${allBets}</div>`
       : `<div class="panel col"><div class="ph"><h3>Last stream</h3></div>${empty('chart', 'No streams yet', 'Augur keeps score from the first call.')}</div>`;
     const recent = `<div class="panel col list lcalls"><div class="ph"><h3>Latest calls</h3>${o?.recent?.length ? `<span>${o.recent.filter((r) => r[2]).length} of ${o.recent.length} right</span>` : ''}</div>${
       o?.recent?.length

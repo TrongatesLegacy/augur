@@ -98,6 +98,7 @@ pub fn fixture_data() -> Value {
         queue: state.upcoming().into_iter().take(3).collect(),
         synced_at: recent,
         today: (14, 19),
+        today_profit: Some(12_345),
         first_run: false,
         ..Default::default()
     };
@@ -1231,6 +1232,7 @@ fn every_tab_renders_headless() {
     // compared lowercased: labels are styled uppercase and innerText reflects that
     let text = |tab: &str| r[tab].as_str().unwrap_or("").to_lowercase();
     assert!(text("live").contains("wumpo"), "Live: {}", text("live"));
+    assert!(text("live").contains("today 14/19 · 74%\n+12,345"), "Live's top shows today's calls and profit: {}", text("live"));
     assert!(!text("live").contains("auto bet"), "auto betting off, Live is as it was: {}", text("live"));
     assert!(
         text("liveedge").contains("missed calls") && !text("live").contains("missed calls"),
@@ -1570,6 +1572,15 @@ fn every_tab_renders_headless() {
         text("offair")
     );
     assert!(
+        // the date as the machine's locale writes it ("11 nov" or "nov 11")
+        text("offair").contains("last stream · ")
+            && text("offair").contains(" 14/19 · 74%\n−1,046")
+            && text("offair").contains("you, on its calls")
+            && text("offair").contains("all your bets that day: −1,046, with fights augur didn’t call"),
+        "off air, the pills at the top are the last stream's: {}",
+        text("offair")
+    );
+    assert!(
         text("welcome").contains("welcome to augur")
             && text("welcome").contains("import a backup")
             && text("welcome").contains("start fresh"),
@@ -1745,6 +1756,7 @@ fn tray_popover_renders_headless() {
     assert!(tray.contains("Copy for chat"));
     assert!(tray.contains("Copy bet"), "the tray copies the bet command: {tray}");
     assert!(tray.contains("Restart to update"), "the tray offers a ready update: {tray}");
+    assert!(tray.contains("Today 14/19 · 74% · +12,345"), "today's calls and what your bets made: {tray}");
     if let Some(folder) = std::env::var_os("AUGUR_UI_SHOTS").map(PathBuf::from) {
         std::fs::create_dir_all(&folder).unwrap();
         render_at(serve("tray.html", &fixture_data(), TRAY_DRIVER), "tray", Some((&folder, "tray")), (340, 600));

@@ -4,16 +4,13 @@ import { besideCopy } from './lib/auto.js';
 import { keepRingsFitted } from './lib/viz.js';
 import { invoke, listen } from './lib/bridge.js';
 import { copyText } from './lib/clipboard.js';
-import { esc, feedProblem, fmt, pct, signed } from './lib/format.js';
+import { esc, feedProblem, fmt, pct, shortDay, signed, todayIso } from './lib/format.js';
 import { SHORT, dial, face, pickVoice, tapeRows, voiceLine, whyLine } from './lib/pal.js';
 import { betCommand, stakeLine } from './lib/stake.js';
 
 const el = document.getElementById('pop');
 const state = { view: null, settings: null, voice: null, update: null };
 
-const shortDay = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-// today's date as the calls are dated (YYYY-MM-DD, local)
-const todayIso = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 
 // the next duel: each owner's face and name on their side, a long name trimmed with "…" (the full one on hover)
 function nextUp(queue) {
@@ -37,7 +34,7 @@ function quiet(view, card = '') {
   const stream = ls
     ? `<div class="qs"><div class="qh"><span>${ls[0] === todayIso() ? 'Today' : 'Last stream'} · ${esc(shortDay(ls[0]))}</span><span>best run ${fmt(ls[3])}</span></div>
         <div class="qn"><b>${fmt(ls[1])}<i>/${fmt(ls[2])}</i></b><span>${pct(ls[1] / ls[2])} right</span></div>
-        ${o.last_bets ? `<div class="qb"><span>You <b class="${o.last_bets[0] >= 0 ? 'ok' : 'bad'}">${signed(o.last_bets[0])}</b></span><span>Following Augur <b class="${o.last_bets[1] >= 0 ? 'ok' : 'bad'}">${signed(o.last_bets[1])}</b></span></div>` : ''}</div>`
+        ${o.last_bets ? `<div class="qb"><span title="Your bets on Augur's calls that day">You <b class="${o.last_bets[0] >= 0 ? 'ok' : 'bad'}">${signed(o.last_bets[0])}</b></span><span>Following Augur <b class="${o.last_bets[1] >= 0 ? 'ok' : 'bad'}">${signed(o.last_bets[1])}</b></span></div>` : ''}</div>`
     : '';
   const recent = o?.recent?.length
     ? `<div class="qr">${o.recent.slice(0, 3).map(([pick, other, right]) => `<div><span class="res ${right ? 'o' : 'x'}">${right ? '✓' : '✕'}</span><span><b>${esc(pick)}</b> over ${esc(other)}</span></div>`).join('')}</div>`
@@ -57,9 +54,11 @@ function render() {
   const { view, settings } = state;
   const p = view?.prediction;
   const today = view?.today || [0, 0];
+  // what your bets settled today made, beside the calls
+  const profit = view?.today_profit;
   const u = state.update;
   const upd = u?.latest && u.ready ? `<div class="tup"><span>✦ Augur <b>${esc(u.latest.version)}</b> is ready</span><button id="tu">${u.installing ? 'Restarting…' : 'Restart to update'}</button></div>` : '';
-  const foot = upd + `<div class="ft"><span>Today <b>${fmt(today[0])}/${fmt(today[1])}</b>${today[1] ? ` · ${pct(today[0] / today[1])}` : ''}</span><span class="fb"><button id="open">Open Augur ›</button><button id="quit" class="qt" title="Quit Augur" aria-label="Quit Augur"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></span></div>`;
+  const foot = upd + `<div class="ft"><span>Today <b>${fmt(today[0])}/${fmt(today[1])}</b>${today[1] ? ` · ${pct(today[0] / today[1])}` : ''}${profit == null ? '' : ` · <b class="${profit >= 0 ? 'ok' : 'bad'}">${signed(profit)}</b>`}</span><span class="fb"><button id="open">Open Augur ›</button><button id="quit" class="qt" title="Quit Augur" aria-label="Quit Augur"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></span></div>`;
   const card = autoCard(state.auto);
   if (!p) {
     el.innerHTML = quiet(view, card) + foot;

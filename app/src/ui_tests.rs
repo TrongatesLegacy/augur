@@ -375,6 +375,16 @@ pub fn fixture_data() -> Value {
                 augur_engine::rusqlite::params![id, duel, format!("{amount} on HOME - if it wins you get more (1.2x)")],
             )
             .unwrap();
+        // the first had a time call that came off: under the line, the fixed profit doubled
+        if i == 0 {
+            augur_engine::autobet::set_time(&auto_conn, id, Some("!t u"), Some(18), "confirmed", Some("time call: UNDER 18s")).unwrap();
+            auto_conn
+                .execute(
+                    "UPDATE auto_bets SET time_outcome = 'right', time_extra = ?2, time_check = 'paid as the rule says' WHERE id = ?1",
+                    augur_engine::rusqlite::params![id, *amount / 5],
+                )
+                .unwrap();
+        }
         if i == 1 {
             // you bet on this one too
             auto_conn.execute("INSERT INTO bets (seq, duel_id, home_owner, away_owner, home_pal, away_pal, backed, stake, result, seen_at) SELECT 99, duel_id, home_owner, away_owner, home_pal, away_pal, backed, 500, result, seen_at FROM bets WHERE duel_id = ?1 LIMIT 1", [duel]).unwrap();
@@ -940,6 +950,8 @@ const MAIN_DRIVER: &str = r#"
         };
         const reply = '1100 on AWAY - if it wins you get 1320 (1.2x), it was placed before the bell';
         out.callAuto = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply } });
+        const timed = { time_status: 'confirmed', time_command: '!t u', time_line: 18, time_outcome: 'right', time_extra: 1250, time_check: 'paid as the rule says' };
+        out.callTime = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply, ...timed } });
         out.callSkip = await ledger({ ...full, auto_bet: { status: 'skipped', command: full.bet.augur_command, reason: 'you bet on it yourself' } });
         out.callFail = await ledger({ ...full, auto_bet: { status: 'unconfirmed', command: full.bet.augur_command, reason: 'the bot never answered it' } });
         DATA.call_detail = full;
@@ -1275,6 +1287,11 @@ fn every_tab_renders_headless() {
         text("betsauto")
     );
     assert!(
+        text("betsauto").contains("time calls 1/1") && text("betsauto").contains("time call !t u 18s line · right +"),
+        "Your bets shows each time call and what they've added: {}",
+        text("betsauto")
+    );
+    assert!(
         text("betsauto").contains("auto bets") && text("betsauto").contains("you cancelled it") && text("betsauto").contains("manual ×2"),
         "the record of auto bets, and a fight you both bet on: {}",
         text("betsauto")
@@ -1433,6 +1450,11 @@ fn every_tab_renders_headless() {
     assert!(!call.contains("less sure"), "and one that wasn't doesn't: {call}");
     let auto = &r["callAuto"];
     let text_of = |v: &Value| v["text"].as_str().unwrap().to_lowercase();
+    let timed = &r["callTime"];
+    assert!(
+        timed["cols"] == json!(3) && text_of(timed).contains("19% hp left\n!t u 18s line · right +1,250") && timed["spills"] == json!([]),
+        "the breakdown shows the time call, its line, how it went and what it added: {timed}"
+    );
     assert!(
         auto["cols"] == json!(3)
             && text_of(auto).contains("your bet\nauto\n")

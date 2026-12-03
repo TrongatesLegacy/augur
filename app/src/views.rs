@@ -173,6 +173,8 @@ pub struct BetsView {
     pub import: Progress,
     /// auto betting's record, newest first (the latest 40): what it bet, skipped or cancelled, and why
     pub auto_bets: Vec<autobet::AutoBet>,
+    /// every scored time call: right, wrong, on the line, on lost bets, and what they added
+    pub time_calls: (usize, usize, usize, usize, i64),
 }
 
 /// The developer's bets next to Augur's calls in the range. Bets on fights Augur didn't call count in the range when
@@ -197,7 +199,10 @@ pub fn bets_view(conn: &Connection, s: &StakeSettings, range: &str, now_secs: u6
     comparison.staking = bets::staking_periods(&comparison.fights);
     comparison.fights.truncate(200);
     let stored = conn.query_row("SELECT COUNT(*) FROM bets", [], |r| r.get::<_, i64>(0))? as usize;
-    Ok(BetsView { comparison, balance, synced_at, stored, import, auto_bets: autos.into_iter().take(40).collect() })
+    let scored: Vec<_> = autos.iter().filter(|a| a.time_outcome.is_some()).collect();
+    let count = |o: &str| scored.iter().filter(|a| a.time_outcome.as_deref() == Some(o)).count();
+    let time_calls = (count("right"), count("wrong"), count("level"), count("bet lost"), scored.iter().filter_map(|a| a.time_extra).sum());
+    Ok(BetsView { comparison, balance, synced_at, stored, import, auto_bets: autos.into_iter().take(40).collect(), time_calls })
 }
 
 /// Marks each bet as Augur's (auto betting) or yours, once Augur has bet at least once.

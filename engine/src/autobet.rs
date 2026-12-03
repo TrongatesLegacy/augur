@@ -353,6 +353,89 @@ pub fn set_time(conn: &Connection, id: i64, command: Option<&str>, line: Option<
     Ok(())
 }
 
+/// Scores the time calls whose fights have settled (and, for a won bet, whose payout is in your picks list): right,
+/// wrong, level or bet lost, and what each added. The rule (a right call doubles the fixed-rate profit, a wrong one
+/// halves it) is checked against the payout on bets without a pool share, where the payout is the fixed rate alone;
+/// on pool-share bets the share hides it, so what it added is the rule's. Returns what's worth a line in Augur's log:
+/// a payout that didn't match the rule, and what a K.O. on the line paid (the bot never said).
+pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
+    let mut st = conn.prepare(
+        "SELECT a.id, a.side, a.amount, a.reply, a.time_command, a.time_line, d.winner, d.ko, a.home_pal, a.away_pal,
+                (SELECT b.result FROM bets b WHERE b.duel_id = p.duel_id AND b.backed = a.side AND b.result IS NOT NULL
+                 ORDER BY b.seq LIMIT 1)
+         FROM auto_bets a JOIN predictions p ON p.id = a.prediction_id JOIN duels d ON d.id = p.duel_id
+         WHERE a.time_status IN ('confirmed', 'sent', 'unconfirmed') AND a.time_outcome IS NULL AND d.winner IS NOT NULL
+           AND d.ko IS NOT NULL",
+    )?;
+    type Row = (i64, String, i64, Option<String>, Option<String>, Option<i64>, String, String, String, String, Option<i64>);
+    let rows: Vec<Row> = st
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut notes = vec![];
+    for (id, side, amount, reply, command, line, winner, ko, home, away, result) in rows {
+        let fight = format!("{home} vs {away}");
+        let save = |outcome: &str, extra: i64, check: &str| {
+            conn.execute(
+                "UPDATE auto_bets SET time_outcome = ?2, time_extra = ?3, time_check = ?4 WHERE id = ?1",
+                params![id, outcome, extra, check],
+            )
+        };
+        if winner != side {
+            save("bet lost", 0, "a lost bet pays nothing either way")?;
+            continue;
+        }
+        let reply = reply.unwrap_or_default();
+        let (Some(result), Some(rate), Some(line), Some(secs)) = (result, fixed_rate(&reply), line, ko_secs(&ko)) else {
+            continue; // the payout isn't read yet (or the reply had no rate): next time
+        };
+        let fixed = (amount as f64 * (rate - 1.0)).round() as i64;
+        let under = command.as_deref() == Some(time_command(true));
+        let outcome = if secs == line as f64 {
+            "level"
+        } else if (secs < line as f64) == under {
+            "right"
+        } else {
+            "wrong"
+        };
+        let rule = match outcome {
+            "right" => fixed,
+            "wrong" => -(fixed / 2),
+            _ => 0, // assumed: a K.O. on the line changes nothing
+        };
+        if reply.to_lowercase().contains("pool share") {
+            let check = if outcome == "level" {
+                "by the rule (a pool share hides the payout); a K.O. on the line assumed to change nothing"
+            } else {
+                "by the rule: a pool share hides the payout"
+            };
+            save(outcome, rule, check)?;
+            continue;
+        }
+        let paid = result - fixed;
+        let check = if outcome == "level" {
+            notes.push(format!("time call on {fight}: a K.O. on the line ({ko}, {line}s) paid {paid:+} over the fixed rate"));
+            format!("a K.O. on the line paid {paid:+} over the fixed rate")
+        } else if (paid - rule).abs() <= 2 {
+            "paid as the rule says".to_string()
+        } else {
+            notes.push(format!(
+                "time call on {fight}: {outcome}, paid {paid:+} over the fixed rate where the rule says {rule:+} ({result:+} on {amount} at {rate}x)"
+            ));
+            format!("paid {paid:+} where the rule says {rule:+}")
+        };
+        save(outcome, paid, &check)?;
+    }
+    Ok(notes)
+}
+
+/// The fixed rate in the bot's reply to a bet: "if it wins you get 6250 (1.25x)".
+pub fn fixed_rate(reply: &str) -> Option<f64> {
+    let re = regex::Regex::new(r"\((\d+(?:\.\d+)?)x\)").ok()?;
+    re.captures(reply)?[1].parse().ok()
+}
+
 /// The bot's answer to a command of yours sent at `sent_at`: a reply from someone else to your line with its text.
 pub fn bot_answer<'a>(lines: &'a [Line], user: &str, command: &str, sent_at: u64) -> Option<&'a Line> {
     let user = user.trim().to_lowercase();
@@ -404,6 +487,14 @@ pub struct AutoBet {
     pub time_status: Option<String>,
     #[serde(default)]
     pub time_note: Option<String>,
+    /// once its fight settles (`score_time_calls`): "right", "wrong", "level" (a K.O. on the line) or "bet lost"; the
+    /// credits the time call added (paid, or by the rule where a pool share hides it); and how that was known
+    #[serde(default)]
+    pub time_outcome: Option<String>,
+    #[serde(default)]
+    pub time_extra: Option<i64>,
+    #[serde(default)]
+    pub time_check: Option<String>,
 }
 
 impl AutoBet {
@@ -425,7 +516,8 @@ CREATE TABLE IF NOT EXISTS auto_bets (   -- Augur's own bets, one per fight at m
     claimed_at INTEGER, sent_at INTEGER, done_at INTEGER,
     line_id TEXT, reply TEXT,
     duel_id INTEGER,
-    time_command TEXT, time_line INTEGER, time_status TEXT, time_note TEXT   -- the time call after the bet
+    time_command TEXT, time_line INTEGER, time_status TEXT, time_note TEXT,  -- the time call after the bet
+    time_outcome TEXT, time_extra INTEGER, time_check TEXT                -- and how it went, once settled
 );
 CREATE UNIQUE INDEX IF NOT EXISTS auto_bets_remote ON auto_bets (device, remote_id);
 "#;
@@ -477,7 +569,8 @@ pub fn set_line(conn: &Connection, id: i64, line_id: &str, reply: Option<&str>) 
 
 const COLS: &str = "a.id, a.prediction_id, a.device, a.remote_id, a.home_owner, a.away_owner, a.home_pal, a.away_pal, a.side,
                     a.amount, a.command, a.prob, a.channel, a.test, a.status, a.reason, a.claimed_at, a.sent_at, a.done_at,
-                    a.line_id, a.reply, COALESCE(a.duel_id, p.duel_id), a.time_command, a.time_line, a.time_status, a.time_note";
+                    a.line_id, a.reply, COALESCE(a.duel_id, p.duel_id), a.time_command, a.time_line, a.time_status, a.time_note,
+                    a.time_outcome, a.time_extra, a.time_check";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<AutoBet> {
     let u = |v: Option<i64>| v.map(|v| v.max(0) as u64);
@@ -508,6 +601,9 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<AutoBet> {
         time_line: r.get::<_, Option<i64>>(23)?.map(|v| v.max(0) as u32),
         time_status: r.get(24)?,
         time_note: r.get(25)?,
+        time_outcome: r.get(26)?,
+        time_extra: r.get(27)?,
+        time_check: r.get(28)?,
     })
 }
 
@@ -1121,6 +1217,51 @@ mod tests {
         // a file from before time calls still reads
         let old: AutoBet = serde_json::from_str(r#"{"id":1,"prediction_id":1,"device":null,"remote_id":null,"home_owner":"a","away_owner":"b","home_pal":"x","away_pal":"y","side":"home","amount":1,"command":"!h","prob":0.7,"channel":"c","test":false,"status":"confirmed","reason":null,"claimed_at":1,"sent_at":null,"done_at":null,"line_id":null,"reply":null,"duel_id":null}"#).unwrap();
         assert_eq!(old.time_status, None);
+    }
+
+    /// Settled time calls are scored, and the payout checks the rule where no pool share hides it.
+    #[test]
+    fn scores_settled_time_calls() {
+        let conn = crate::db::open_memory().unwrap();
+        // (winner, K.O., reply, command, line, your result on the bet)
+        type Fight<'a> = (&'a str, &'a str, &'a str, &'a str, u32, Option<i64>);
+        let fights: [Fight; 6] = [
+            ("home", "0:15", DOUBLES, "!t u", 20, Some(2500)),  // right: 1,250 fixed doubled
+            ("home", "0:25", DOUBLES, "!t u", 20, Some(625)),   // wrong: halved
+            ("home", "0:20", DOUBLES, "!t u", 20, Some(1250)),  // on the line: paid as without
+            ("away", "0:15", DOUBLES, "!t u", 20, Some(-5000)), // the bet lost
+            ("home", "0:15", POOL, "!t u", 22, Some(3000)),     // a pool share hides it: the rule's 125
+            ("home", "0:15", DOUBLES, "!t u", 20, Some(1800)),  // paid other than the rule
+        ];
+        for (i, (winner, ko, reply, command, line, result)) in fights.iter().enumerate() {
+            let n = i as i64 + 1;
+            conn.execute("INSERT INTO duels (id, winner, ko) VALUES (?1, ?2, ?3)", params![n, winner, ko]).unwrap();
+            conn.execute("INSERT INTO predictions (id, pick, status, duel_id) VALUES (?1, 'home', 'settled', ?1)", [n]).unwrap();
+            let amount = if *reply == POOL { 500 } else { 5000 };
+            let id = claim(&conn, &AutoBet { amount, ..bet(n) }).unwrap().unwrap();
+            update(&conn, id, "confirmed", None, 10).unwrap();
+            set_line(&conn, id, "line", Some(reply)).unwrap();
+            set_time(&conn, id, Some(command), Some(*line), "confirmed", None).unwrap();
+            conn.execute(
+                "INSERT INTO bets (seq, duel_id, backed, stake, result) VALUES (?1, ?1, 'home', ?2, ?3)",
+                params![n, amount as i64, result.unwrap()],
+            )
+            .unwrap();
+        }
+        let notes = score_time_calls(&conn).unwrap();
+        assert_eq!(notes.len(), 2, "the K.O. on the line and the payout off the rule: {notes:?}");
+        assert!(notes[0].contains("on the line") && notes[1].contains("where the rule says +1250"), "{notes:?}");
+        let got: Vec<_> = (1..=6)
+            .map(|n| {
+                let b = for_call(&conn, n).unwrap().unwrap();
+                (b.time_outcome.unwrap(), b.time_extra.unwrap())
+            })
+            .collect();
+        let want = [("right", 1250), ("wrong", -625), ("level", 0), ("bet lost", 0), ("right", 125), ("right", 550)];
+        assert_eq!(got, want.map(|(o, x)| (o.to_string(), x)));
+        assert!(for_call(&conn, 5).unwrap().unwrap().time_check.unwrap().contains("pool share hides"));
+        assert_eq!(score_time_calls(&conn).unwrap(), Vec::<String>::new(), "each is scored once");
+        assert_eq!(fixed_rate("you get 5650 (1.13x) [own-pal rate 1.13x not 1.25x]"), Some(1.13));
     }
 
     #[test]

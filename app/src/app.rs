@@ -622,6 +622,10 @@ fn bets_loop(app: AppHandle, shared: Arc<Shared>) {
                         crate::autobet::refresh(&app, &shared);
                     }
                 }
+                // the payouts are in: how each settled time call went, and anything the rule didn't foresee
+                for note in augur_engine::autobet::score_time_calls(&conn).unwrap_or_default() {
+                    journal::line(&shared.dir, &note);
+                }
             }
             // your pet and Hall: two more pages, at most every 30 minutes
             let last: u64 = db::meta_get(&conn, "pet_page_at").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);

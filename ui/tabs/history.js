@@ -83,8 +83,13 @@ async function renderBets(app, controls) {
   const fights = via === 'all' ? c.fights : c.fights.filter((f) => f.via?.via === via || (via === 'auto' && f.auto_skipped));
   const viaSeg = hasVia ? `<div class="seg sm" style="margin-left:auto">${VIA.map(([k, l]) => `<button class="${via === k ? 'on' : ''}" data-via="${k}">${l}</button>`).join('')}</div>` : '';
   const autos = b.auto_bets || [];
+  // what the time calls have added so far (all of them, not just the ones listed)
+  const timeTotal = (t) =>
+    t && t[0] + t[1] + t[2] + t[3]
+      ? ` · <span title="Time calls: ${t[0]} right, ${t[1]} wrong, ${t[2]} on the line, ${t[3]} on lost bets">time calls ${t[0]}/${t[0] + t[1] + t[2]} <b class="${t[4] >= 0 ? 'ok' : 'bad'}">${signed(t[4])}</b></span>`
+      : '';
   const autoPanel = autos.length
-    ? `<div class="panel col list grow"><div class="ph"><h3>Auto bets</h3><span>${autos.filter((a) => a.status === 'confirmed' && !a.test).length} confirmed</span></div><div class="fillin">${autos.map(autoRow).join('')}</div></div>`
+    ? `<div class="panel col list grow"><div class="ph"><h3>Auto bets</h3><span>${autos.filter((a) => a.status === 'confirmed' && !a.test).length} confirmed${timeTotal(b.time_calls)}</span></div><div class="fillin">${autos.map(autoRow).join('')}</div></div>`
     : '';
   // newest first; only once there's something to tell apart (a change of settings, or ones saved at all)
   const periods = [...(c.staking || [])].reverse();

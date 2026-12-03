@@ -185,6 +185,9 @@ pub fn run(cli: Cli) -> CliResult {
             Ok(())
         }
         Command::Bets => {
+            for note in autobet::score_time_calls(&conn)? {
+                println!("{note}");
+            }
             let synced = db::meta_get(&conn, "bets_synced_at")?.and_then(|v| v.parse().ok()).unwrap_or(0);
             let odds = bets::odds(&conn)?;
             let c = bets::compare(&db::settled(&conn)?, &db::bets(&conn)?, &app.staking, &odds, synced);
@@ -197,6 +200,18 @@ pub fn run(cli: Cli) -> CliResult {
             );
             println!("Missed calls (not counted as deviations): {}, worth {:+} with Augur's stakes", c.missed, c.missed_augur);
             println!("Bets on fights Augur didn't call: {}, {:+}", c.no_call, c.no_call_yours);
+            let timed: Vec<_> = autobet::all(&conn)?.into_iter().filter(|a| a.time_outcome.is_some()).collect();
+            if !timed.is_empty() {
+                let count = |o: &str| timed.iter().filter(|a| a.time_outcome.as_deref() == Some(o)).count();
+                println!(
+                    "Time calls: {} right, {} wrong, {} level, {} on lost bets; they added {:+}",
+                    count("right"),
+                    count("wrong"),
+                    count("level"),
+                    count("bet lost"),
+                    timed.iter().filter_map(|a| a.time_extra).sum::<i64>()
+                );
+            }
             println!(
                 "Wins pay {:.2} a credit ({})",
                 odds.rate,

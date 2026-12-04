@@ -353,29 +353,44 @@ pub fn set_time(conn: &Connection, id: i64, command: Option<&str>, line: Option<
     Ok(())
 }
 
-/// Scores the time calls whose fights have settled (and, for a won bet, whose payout is in your picks list): right,
-/// wrong, level or bet lost, and what each added. The rule (a right call doubles the fixed-rate profit, a wrong one
-/// halves it: "1.5x and 1.13x" on a 1.25x bet) is checked against the payout where nothing else is in it; a pool share
-/// hides it, so what it added is then the rule's. Returns what's worth a line in Augur's log: a payout short of the
-/// rule (the time call not paid as the bot said), and what a K.O. on the line paid (the bot never said).
+/// Scores the time calls whose fights have settled: right, wrong, level or bet lost, and what each added. What the
+/// site said (your picks panel after the fight, `pool::stated_time`) is taken as it is. Otherwise, once your picks
+/// list has the payout, the rule (`time_rule`) is checked against it where nothing else is in it; a pool share hides
+/// it, so what it added is then the rule's. Returns what's worth a line in Augur's log: a payout short of the rule
+/// (the time call not paid as the bot said), and what a K.O. on the line paid (the bot never said).
 pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
+    apply_stated(conn)?;
     let mut st = conn.prepare(
         "SELECT a.id, a.side, a.amount, a.reply, a.time_command, a.time_line, d.winner, d.ko, a.home_pal, a.away_pal,
                 (SELECT b.result FROM bets b WHERE b.duel_id = p.duel_id AND b.backed = a.side AND b.result IS NOT NULL
-                 ORDER BY b.seq LIMIT 1)
+                 ORDER BY b.seq LIMIT 1),
+                a.time_note, a.claimed_at, CASE a.side WHEN 'home' THEN a.home_owner ELSE a.away_owner END
          FROM auto_bets a JOIN predictions p ON p.id = a.prediction_id JOIN duels d ON d.id = p.duel_id
          WHERE a.time_status IN ('confirmed', 'sent', 'unconfirmed') AND a.time_outcome IS NULL AND d.winner IS NOT NULL
            AND d.ko IS NOT NULL",
     )?;
-    type Row = (i64, String, i64, Option<String>, Option<String>, Option<i64>, String, String, String, String, Option<i64>);
-    let rows: Vec<Row> = st
+    let rows: Vec<TimeRow> = st
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?))
+            Ok(TimeRow {
+                id: r.get(0)?,
+                side: r.get(1)?,
+                amount: r.get(2)?,
+                reply: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                command: r.get(4)?,
+                line: r.get(5)?,
+                winner: r.get(6)?,
+                ko: r.get(7)?,
+                fight: format!("{} vs {}", r.get::<_, String>(8)?, r.get::<_, String>(9)?),
+                result: r.get(10)?,
+                note: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+                claimed_at: r.get::<_, i64>(12)?.max(0) as u64,
+                owner: r.get(13)?,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut notes = vec![];
-    for (id, side, amount, reply, command, line, winner, ko, home, away, result) in rows {
-        let fight = format!("{home} vs {away}");
+    for t in rows {
+        let TimeRow { id, side, amount, reply, command, line, winner, ko, fight, result, note, claimed_at, owner } = t;
         let save = |outcome: &str, extra: i64, check: &str| {
             conn.execute(
                 "UPDATE auto_bets SET time_outcome = ?2, time_extra = ?3, time_check = ?4 WHERE id = ?1",
@@ -386,11 +401,9 @@ pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
             save("bet lost", 0, "a lost bet pays nothing either way")?;
             continue;
         }
-        let reply = reply.unwrap_or_default();
-        let (Some(result), Some(rate), Some(line), Some(secs)) = (result, fixed_rate(&reply), line, ko_secs(&ko)) else {
-            continue; // the payout isn't read yet (or the reply had no rate): next time
+        let (Some(rate), Some(line), Some(secs)) = (fixed_rate(&reply), line, ko_secs(&ko)) else {
+            continue; // the reply had no rate, or no line: nothing to score it on
         };
-        let fixed = (amount as f64 * (rate - 1.0)).round() as i64;
         let under = command.as_deref() == Some(time_command(true));
         let outcome = if secs == line as f64 {
             "level"
@@ -399,11 +412,14 @@ pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
         } else {
             "wrong"
         };
-        let rule = match outcome {
-            "right" => fixed,
-            "wrong" => -(fixed / 2),
-            _ => 0, // assumed: a K.O. on the line changes nothing
-        };
+        // what the site said it added or cost, when your picks panel was read after the fight: no payout needed
+        if let Some((stated, words)) = crate::pool::stated_time(conn, claimed_at, &owner)? {
+            save(outcome, stated, &format!("{STATED}: {words}"))?;
+            continue;
+        }
+        let Some(result) = result else { continue }; // the payout isn't read yet: next time
+        let fixed = (amount as f64 * (rate - 1.0)).round() as i64;
+        let rule = time_rule(outcome, amount, rate, &note);
         // a pool share only ever adds, and it can come even when the reply showed none (the pool fills after the bet),
         // so a payout above the rule is a pool share and one below it is a time call not paid as the bot said
         let shared = reply.to_lowercase().contains("pool share");
@@ -432,6 +448,67 @@ pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
         save(outcome, extra, &check)?;
     }
     Ok(notes)
+}
+
+/// How a time call's value was known when the site said it (your picks panel after the fight).
+pub const STATED: &str = "stated by the site";
+
+/// What a time call adds or costs by the rule: the rates in the bot's answer ("a right call pays 1.5x and a wrong one
+/// 1.13x"), or else a right call doubles the fixed-rate profit and a wrong one halves it. A K.O. on the line is assumed
+/// to change nothing.
+pub fn time_rule(outcome: &str, amount: i64, rate: f64, answer: &str) -> i64 {
+    let stated = regex::Regex::new(r"right call pays (\d+(?:\.\d+)?)x and a wrong one (\d+(?:\.\d+)?)x")
+        .ok()
+        .and_then(|re| re.captures(answer).and_then(|c| Some((c[1].parse::<f64>().ok()?, c[2].parse::<f64>().ok()?))));
+    let fixed = amount as f64 * (rate - 1.0);
+    let by = |to: f64| (amount as f64 * (to - rate)).round() as i64;
+    match (outcome, stated) {
+        ("right", Some((right, _))) => by(right),
+        ("wrong", Some((_, wrong))) => by(wrong),
+        ("right", None) => fixed.round() as i64,
+        ("wrong", None) => -((fixed / 2.0).round() as i64),
+        _ => 0,
+    }
+}
+
+/// A scored time call the site has since said the value of (its panel is read after the fight, the payout can come
+/// first): what it said replaces the rule's.
+fn apply_stated(conn: &Connection) -> Result<()> {
+    let mut st = conn.prepare(
+        "SELECT id, claimed_at, CASE side WHEN 'home' THEN home_owner ELSE away_owner END FROM auto_bets
+         WHERE time_outcome IN ('right', 'wrong', 'level') AND COALESCE(time_check, '') NOT LIKE ?1",
+    )?;
+    let rows: Vec<(i64, i64, String)> =
+        st.query_map([format!("{STATED}%")], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    for (id, at, owner) in rows {
+        if let Some((stated, words)) = crate::pool::stated_time(conn, at.max(0) as u64, &owner)? {
+            conn.execute(
+                "UPDATE auto_bets SET time_extra = ?2, time_check = ?3 WHERE id = ?1",
+                params![id, stated, format!("{STATED}: {words}")],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A time call to score, as `score_time_calls` reads it.
+struct TimeRow {
+    id: i64,
+    side: String,
+    amount: i64,
+    reply: String,
+    command: Option<String>,
+    line: Option<i64>,
+    winner: String,
+    ko: String,
+    fight: String,
+    /// your result on the bet, once your picks list has it
+    result: Option<i64>,
+    /// the bot's answer to the time call
+    note: String,
+    claimed_at: u64,
+    /// whose pal the bet was on
+    owner: String,
 }
 
 /// The fixed rate in the bot's reply to a bet: "if it wins you get 6250 (1.25x)".
@@ -1283,6 +1360,46 @@ mod tests {
         assert!(for_call(&conn, 8).unwrap().unwrap().time_check.unwrap().contains("doesn't look paid"));
         assert_eq!(score_time_calls(&conn).unwrap(), Vec::<String>::new(), "each is scored once");
         assert_eq!(fixed_rate("you get 5650 (1.13x) [own-pal rate 1.13x not 1.25x]"), Some(1.13));
+    }
+
+    /// The bot's answer gives the rates ("1.5x and 1.13x" on a 1.25x bet), which the rule then uses; without it, a
+    /// right call doubles the fixed-rate profit and a wrong one halves it.
+    #[test]
+    fn the_rule_takes_the_bots_rates() {
+        let answer =
+            "time call UNDER: a K.O. before 20s. If your pick wins, a right call pays 1.5x and a wrong one 1.13x (plus pool share).";
+        assert_eq!(time_rule("right", 5000, 1.25, answer), 1250);
+        assert_eq!(time_rule("wrong", 5000, 1.25, answer), -600);
+        assert_eq!(time_rule("wrong", 5000, 1.25, ""), -625);
+        assert_eq!(time_rule("level", 5000, 1.25, answer), 0);
+    }
+
+    /// What your picks panel said a time call cost stands, with or without the payout, and replaces the rule's.
+    #[test]
+    fn the_sites_word_on_a_time_call_stands() {
+        let conn = crate::db::open_memory().unwrap();
+        let opened = 1_796_402_694_934_u64;
+        conn.execute("INSERT INTO duels (id, winner, ko) VALUES (1, 'home', '0:26')", []).unwrap();
+        conn.execute("INSERT INTO predictions (id, pick, status, duel_id) VALUES (1, 'home', 'settled', 1)", []).unwrap();
+        let b = AutoBet { amount: 5000, home_owner: "player-03".into(), claimed_at: opened + 37_000, ..bet(1) };
+        let id = claim(&conn, &b).unwrap().unwrap();
+        update(&conn, id, "confirmed", None, opened + 40_000).unwrap();
+        set_line(&conn, id, "line", Some(POOL)).unwrap();
+        set_time(&conn, id, Some("!t u"), Some(20), "confirmed", Some("a right call pays 1.5x and a wrong one 1.13x")).unwrap();
+        // scored by the rule first (the payout came before the panel was read)
+        conn.execute("INSERT INTO bets (seq, duel_id, backed, stake, result) VALUES (1, 1, 'home', 5000, 2699)", []).unwrap();
+        score_time_calls(&conn).unwrap();
+        let b = for_call(&conn, 1).unwrap().unwrap();
+        assert_eq!((b.time_outcome.as_deref(), b.time_extra), (Some("wrong"), Some(-600)));
+        let page = std::fs::read_to_string(format!("{}/tests/pages/pick-after.html", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let first = std::fs::read_to_string(format!("{}/tests/pages/pick-locked.html", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        for p in [first, page] {
+            crate::pool::record(&conn, &crate::pool::parse_panel(&p).unwrap(), opened + 600_000).unwrap();
+        }
+        score_time_calls(&conn).unwrap();
+        let b = for_call(&conn, 1).unwrap().unwrap();
+        assert_eq!((b.time_outcome.as_deref(), b.time_extra), (Some("wrong"), Some(-601)), "the site's word replaces the rule's");
+        assert!(b.time_check.unwrap().starts_with("stated by the site: K.O. 0:26"));
     }
 
     #[test]

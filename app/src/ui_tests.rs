@@ -973,6 +973,9 @@ const MAIN_DRIVER: &str = r#"
         const won = { ...full.bet, via: { via: 'auto', status: 'confirmed' }, stake: 5000, result: 2699 };
         const wonReply = '5000 on HOME (max for you: 5000) - if it wins you get 6250 (1.25x) +~1850 pool share (8100 total so far, moves until lock)';
         out.callSplit = await ledger({ ...full, bet: won, auto_bet: { status: 'confirmed', command: '!h all', amount: 5000, reply: wonReply, ...timed, time_outcome: 'wrong', time_extra: -601, time_check: 'stated by the site: K.O. 0:26, under 20s: the time call missed, 601 credits less.' } });
+        // its time call went in but isn't scored yet: the rest isn't all pool share
+        const pending = { time_status: 'confirmed', time_command: '!t u', time_line: 20 };
+        out.callSplitPending = await ledger({ ...full, bet: { ...won, result: 2745 }, auto_bet: { status: 'confirmed', command: '!h all', amount: 5000, reply: wonReply, ...pending } });
         out.callSkip = await ledger({ ...full, auto_bet: { status: 'skipped', command: full.bet.augur_command, reason: 'you bet on it yourself' } });
         out.callFail = await ledger({ ...full, auto_bet: { status: 'unconfirmed', command: full.bet.augur_command, reason: 'the bot never answered it' } });
         DATA.call_detail = full;
@@ -1517,6 +1520,12 @@ fn every_tab_renders_headless() {
         json!("Fixed rate +1,250 (1.25x) · time call −601, as the site said · pool share +2,050"),
         "a won auto bet's result shows what it was made of: {}",
         r["callSplit"]
+    );
+    assert_eq!(
+        r["callSplitPending"]["split"],
+        json!("Fixed rate +1,250 (1.25x) · time call and pool share +1,495 (the time call isn’t scored yet)"),
+        "an unscored time call isn't counted as pool share: {}",
+        r["callSplitPending"]
     );
     assert_eq!(r["callTime"]["split"], json!(""), "a lost bet has nothing to split");
     for case in ["callTimePool", "callTimeLate"] {

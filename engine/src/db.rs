@@ -369,9 +369,14 @@ pub fn get_duel(conn: &Connection, id: u64) -> Result<Option<Duel>> {
 }
 
 /// Whether a duel is stored (an import may have filled it in since a backfill made its list).
-/// Duels stored with a date but no time: a site banner's date was taken for the fight's (Frost Fest, Nov 2026).
-pub fn misdated_duels(conn: &Connection) -> Result<Vec<u64>> {
-    let mut st = conn.prepare("SELECT id FROM duels WHERE fought_at IS NOT NULL AND fought_at NOT LIKE '%T%' ORDER BY id DESC")?;
+/// Duels read wrong, to read again, newest first: stored with a date but no time (a site banner's date was taken for
+/// the fight's, Frost Fest, Nov 2026), or a perfect K.O. with no K.O. time (the page's "PERFECT 0:06" wasn't read,
+/// Dec 2026).
+pub fn misread_duels(conn: &Connection) -> Result<Vec<u64>> {
+    let mut st = conn.prepare(
+        "SELECT id FROM duels WHERE (fought_at IS NOT NULL AND fought_at NOT LIKE '%T%') OR (ko IS NULL AND winner_hp_left = 100
+         AND EXISTS (SELECT 1 FROM hits WHERE hits.duel_id = duels.id)) ORDER BY id DESC",
+    )?;
     let ids = st.query_map([], |r| r.get::<_, i64>(0))?;
     Ok(ids.map(|r| r.map(|i| i as u64)).collect::<Rq<_>>()?)
 }
@@ -1209,7 +1214,25 @@ mod tests {
         save_duel(&conn, 2, &at(Some("2026-12-01"))).unwrap();
         save_duel(&conn, 3, &at(Some("2026-12-01"))).unwrap();
         save_duel(&conn, 4, &at(None)).unwrap();
-        assert_eq!(misdated_duels(&conn).unwrap(), [3, 2], "newest first; a duel with no date at all is left alone");
+        assert_eq!(misread_duels(&conn).unwrap(), [3, 2], "newest first; a duel with no date at all is left alone");
+    }
+
+    #[test]
+    fn perfect_kos_with_no_time_are_read_again() {
+        let conn = open_memory().unwrap();
+        let hit = Hit { side: "home".into(), t: 6, mv: "Hydro Laser".into(), pct: 100.0 };
+        let perfect = |ko: Option<&str>, hits: Vec<Hit>| Duel {
+            fought_at: Some("2026-12-04T21:00:43Z".into()),
+            winner_hp_left: Some(100),
+            ko: ko.map(String::from),
+            hits,
+            ..Default::default()
+        };
+        save_duel(&conn, 1, &perfect(None, vec![hit.clone()])).unwrap();
+        save_duel(&conn, 2, &perfect(Some("0:06"), vec![hit.clone()])).unwrap();
+        save_duel(&conn, 3, &perfect(None, vec![])).unwrap();
+        save_duel(&conn, 4, &Duel { winner_hp_left: Some(40), hits: vec![hit], ..perfect(None, vec![]) }).unwrap();
+        assert_eq!(misread_duels(&conn).unwrap(), [1], "only a perfect K.O. with a tape and no time; no tape, no K.O. time to find");
     }
 
     #[test]

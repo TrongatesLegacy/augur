@@ -630,7 +630,10 @@ pub fn parse_duel(page: &str) -> Duel {
     }
     // the fight's own time is marked data-d="at": banners carry dates of their own ("Frost Fest starts Dec 1")
     d.fought_at = regex!(r#"<time datetime="([^"]+)" data-d="at""#).captures(page).map(|c| c[1].to_string());
-    d.ko = regex!(r#"<span class="stat-v">([\d:]+)</span><span class="stat-k">K.O. at</span>"#).captures(page).map(|c| c[1].to_string());
+    // a word can come first: "PERFECT 0:06" when the winner wasn't touched
+    d.ko = regex!(r#"<span class="stat-v">(?:[A-Z]+ )?([\d:]+)</span><span class="stat-k">K.O. at</span>"#)
+        .captures(page)
+        .map(|c| c[1].to_string());
     d.winner_hp_left = regex!(r"HP (\d+)%").captures(&text(page)).and_then(|c| c[1].parse().ok());
     d
 }
@@ -1443,6 +1446,15 @@ mod tests {
         assert_eq!(d.hits.len(), 24);
         assert_eq!(d.winner_hp_left, Some(11));
         assert_eq!(d.fought_at.as_deref(), Some("2026-11-11T21:10:58Z"), "the fight's time, not the Frost Fest banner's date");
+    }
+
+    /// The winner untouched: the site puts "PERFECT" before the K.O. time. Missing it left the K.O. unknown, so the
+    /// fight's time call was never scored.
+    #[test]
+    fn a_perfect_ko_still_has_its_time() {
+        let d = parse_duel(&page("duel-perfect.html"));
+        assert_eq!(d.ko.as_deref(), Some("0:06"));
+        assert_eq!((d.winner.as_deref(), d.winner_hp_left), (Some("home"), Some(100)));
     }
 
     #[test]

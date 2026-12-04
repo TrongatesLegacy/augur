@@ -61,6 +61,21 @@ export function timeCall(a) {
 export const timeBits = (t, short = false) =>
   `${esc([t.line && (short ? t.line : `${t.line} line`), t.kind].filter(Boolean).join(' · '))} · <span class="${t.tone}">${esc(t.text)}</span>`;
 
+// a won auto bet's result split three ways: the fixed rate (the bot's reply), what its time call made, and the pool
+// share as what's left. Null when it can't be split (a loss, or no rate in the reply).
+export function breakdown(a, result) {
+  if (!a || result == null || result <= 0) return null;
+  const rate = +((a.reply || '').match(/\((\d+(?:\.\d+)?)x\)/) || [])[1];
+  if (!rate || !a.amount) return null;
+  const fixed = Math.round(a.amount * (rate - 1));
+  const timed = a.time_command && a.time_outcome && a.time_outcome !== 'bet lost';
+  const time = timed ? a.time_extra || 0 : 0;
+  const parts = [`Fixed rate ${signed(fixed)} (${rate}x)`];
+  if (timed) parts.push(`time call ${signed(time)}${/^stated/.test(a.time_check || '') ? ', as the site said' : ', by the rule'}`);
+  parts.push(`pool share ${signed(result - fixed - time)}`);
+  return parts.join(' · ');
+}
+
 // one line of auto betting's record: what it did on a fight, and why
 const timeLine = (b) => {
   const t = timeCall(b);

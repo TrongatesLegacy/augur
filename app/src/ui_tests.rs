@@ -709,6 +709,19 @@ const MAIN_DRIVER: &str = r#"
           f.kept = document.querySelectorAll('.shotpop').length === 1 && !!document.querySelector('.shotpop img');
         }
       }
+      // a time call waiting out slow mode counts down like the bet does (then Live goes back as it was)
+      if (tab === 'liveauto') {
+        const was = window.augur.state.auto;
+        window.augur.state.auto = { ...DATA.auto_on, phase: 'sending', command: '!time under', message: 'Time call !time under (22s line)', countdown_until: Date.now() + 7000, bet: null };
+        await window.augur.show('live');
+        const said = () => (document.querySelector('#main .kst')?.innerText || '').replace(/\s+/g, ' ');
+        const first = said();
+        await sleep(1300);
+        out.timeWait = { first, later: said() };
+        window.augur.state.auto = was;
+        await window.augur.show('live');
+        await sleep(200);
+      }
       // the page and every box in it that scrolls (its panel's title, and how much it holds against what shows)
       const scrolling = () =>
         [...document.querySelectorAll('#main, #main *')]
@@ -1291,6 +1304,12 @@ fn every_tab_renders_headless() {
             && text("liveauto").contains("wumpo"),
         "Live with auto betting armed: the countdown with Cancel beside the call: {}",
         text("liveauto")
+    );
+    let tw = &r["timeWait"];
+    assert!(
+        tw["first"].as_str().unwrap_or("").contains("(22s line) in 7 s")
+            && tw["later"].as_str().unwrap_or("").contains("(22s line) in 6 s"),
+        "a time call's wait counts down: {tw}"
     );
     let f = &r["frame"];
     let head = f["head"].as_str().unwrap_or("").to_lowercase();

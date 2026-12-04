@@ -79,6 +79,51 @@ pub struct OffAir {
     pub store: (i64, i64, i64, i64),
 }
 
+/// The call on the fight that has just ended, read from the HUD while the site's recent list catches up (a minute or
+/// two, by which time the next duel is often up).
+#[derive(Clone, Debug)]
+pub struct JustFinished {
+    pub call: i64,
+    pub result: LastResult,
+    /// the pal called and the other one
+    pub pick: (String, String),
+}
+
+/// None once the call is settled, or if Augur didn't call the fight.
+pub fn just_finished(conn: &Connection, f: &site::Finished) -> R<Option<JustFinished>> {
+    let Some((call, pick, prob)) = db::waiting_call(conn, &f.home_owner, &f.away_owner)? else { return Ok(None) };
+    let pal = |side: &str| if side == "home" { f.home_pal.clone() } else { f.away_pal.clone() };
+    let other = if pick == "home" { "away" } else { "home" };
+    Ok(Some(JustFinished {
+        call,
+        result: LastResult {
+            home_pal: f.home_pal.clone(),
+            away_pal: f.away_pal.clone(),
+            winner_pal: pal(&f.winner),
+            right: pick == f.winner,
+            prob,
+            ko: f.ko.clone(),
+            hp_left: f.winner_hp_left,
+        },
+        pick: (pal(&pick), pal(other)),
+    }))
+}
+
+impl OffAir {
+    /// Counts in a call that has finished but isn't settled yet (`day`: today), so Live isn't a fight behind.
+    pub fn with_finished(mut self, j: &JustFinished, day: &str) -> Self {
+        let right = j.result.right as usize;
+        self.recent.insert(0, (j.pick.0.clone(), j.pick.1.clone(), j.result.right, j.result.prob));
+        self.recent.truncate(RECENT_CALLS);
+        self.all_time = (self.all_time.0 + right, self.all_time.1 + 1);
+        match &mut self.last_stream {
+            Some((d, r, total, _)) if d == day => (*r, *total) = (*r + right, *total + 1),
+            _ => self.last_stream = Some((day.to_string(), right, 1, right)),
+        }
+        self
+    }
+}
+
 /// Enough latest calls to fill Live's list when off air (the popover shows the first few).
 const RECENT_CALLS: usize = 10;
 
@@ -996,6 +1041,7 @@ fn side_detail(s: &model::Settings, me: &model::Fighter, them: &model::Fighter) 
 #[cfg(test)]
 mod tests {
     use augur_engine::stake::StakeSettings;
+    use augur_engine::{db, model, predict, site};
 
     #[test]
     fn ranges_cover_their_days() {
@@ -1016,6 +1062,52 @@ mod tests {
             super::split_stats_from("home: guessed (3 in their box, the chance over the 2 with its passives); away: shown"),
             ["guessed (3 in their box, the chance over the 2 with its passives)".to_string(), "shown".to_string()]
         );
+    }
+
+    /// Straight after a K.O. the HUD says who won, a minute or two before the recent list does: Live shows that
+    /// fight as the last one (not the one before) and counts it in, once, until it settles.
+    #[test]
+    fn the_fight_just_finished_shows_before_it_settles() {
+        let conn = augur_engine::seed::store();
+        let state = augur_engine::seed::state("state-leaflit-wumpo.json");
+        let opts = predict::Options {
+            lookups: false,
+            db_path: std::path::PathBuf::from("/nonexistent"),
+            settings: model::Settings::default(),
+            stream: None,
+        };
+        let p = predict::predict(&state, &opts).expect("a call on the seed's fight");
+        let call = db::add_call(&conn, &p.to_call()).unwrap();
+        let fav = p.favourite().pal.clone();
+        let lost = if p.pick == "home" { "away" } else { "home" };
+        let f = site::Finished {
+            home_owner: p.home.owner.to_uppercase(),
+            away_owner: p.away.owner.clone(),
+            home_pal: p.home.pal.clone(),
+            away_pal: p.away.pal.clone(),
+            winner: lost.into(),
+            ko: Some("0:12".into()),
+            winner_hp_left: Some(70),
+        };
+        let j = super::just_finished(&conn, &f).unwrap().expect("Augur called it");
+        assert_eq!(j.call, call);
+        assert!(!j.result.right && j.result.winner_pal != fav && j.result.ko.as_deref() == Some("0:12"));
+        assert_eq!(j.pick.0, fav, "the pal called first");
+
+        let before = super::off_air(&conn, &Default::default()).unwrap();
+        let day = before.last_stream.as_ref().unwrap().0.clone();
+        let after = before.clone().with_finished(&j, &day);
+        assert_eq!(after.recent[0], (fav, j.pick.1.clone(), false, j.result.prob));
+        assert_eq!(after.recent.len(), super::RECENT_CALLS);
+        assert_eq!(after.all_time, (before.all_time.0, before.all_time.1 + 1));
+        let [(_, r0, t0, _), (_, r1, t1, _)] = [before.last_stream.clone().unwrap(), after.last_stream.unwrap()];
+        assert_eq!((r1, t1), (r0, t0 + 1));
+        let next = before.clone().with_finished(&j, "2099-01-01").last_stream.unwrap();
+        assert_eq!(next, ("2099-01-01".to_string(), 0, 1, 0), "the first fight of a new day starts it");
+
+        db::settle_call(&conn, call, 9_999_999, &p.home.owner, &p.away.owner, lost).unwrap();
+        assert!(!db::call_open(&conn, call).unwrap());
+        assert!(super::just_finished(&conn, &f).unwrap().is_none(), "once settled it counts from the calls");
     }
 
     #[test]

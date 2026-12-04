@@ -196,11 +196,15 @@ impl State {
     }
 
     /// The duels still to come, next first. The queue's first slot is the fight about to start: once its pals are
-    /// on screen it's the duel up, so it's left out; until then (the last duel still showing) it's next up. Slots
-    /// still waiting for an opponent are left out.
+    /// on screen it's the duel up, so it's left out; until then (the last duel still showing) it's next up. Straight
+    /// after a K.O. the queue still has the fight just finished first: that's left out too. Slots still waiting for
+    /// an opponent are left out.
     pub fn upcoming(&self) -> Vec<QueueItem> {
-        let on_screen = |q: &QueueItem| match (&self.home, &self.away) {
-            (Some(h), Some(a)) => q.home == h.actor && q.away == a.actor,
+        let finished = self.hud.as_deref().and_then(parse_finished);
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let on_screen = |q: &QueueItem| match (&self.home, &self.away, &finished) {
+            (Some(h), Some(a), _) => q.home == h.actor && q.away == a.actor,
+            (_, _, Some(f)) => same(&q.home, &f.home_owner) && same(&q.away, &f.away_owner),
             _ => false,
         };
         self.queue.iter().filter(|q| q.matched() && !on_screen(q)).cloned().collect()
@@ -555,6 +559,51 @@ pub struct LiveFight {
 pub fn parse_live_fight(hud: &str) -> Option<LiveFight> {
     let secs = regex!(r#"<div class="lp-worm-p"[^>]*data-bc-frame="(\d+)""#).captures(hud)?[1].parse().ok()?;
     Some(LiveFight { hits: parse_hits(hud), secs })
+}
+
+/// The fight that just ended, as the live state's HUD shows it ("Last duel"): the site's recent list (and the duel's
+/// own page) take a minute or two to catch up, and the queue still has it first.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Finished {
+    pub home_owner: String,
+    pub away_owner: String,
+    pub home_pal: String,
+    pub away_pal: String,
+    /// "home" or "away"
+    pub winner: String,
+    pub ko: Option<String>,
+    pub winner_hp_left: Option<u32>,
+}
+
+/// None unless the HUD is a finished bout with both sides and a winner.
+pub fn parse_finished(hud: &str) -> Option<Finished> {
+    if !hud.contains(r#"<div class="bc is-done""#) {
+        return None;
+    }
+    let mut f = Finished::default();
+    let sides = regex!(
+        r#"(?s)<div class="lp-hud-s lp-hud-(home|away) is-(won|down)">.*?<a class="lp-hud-nm"[^>]*>(.*?)</a><a class="lp-hud-pal"[^>]*>(.*?)</a>"#
+    );
+    for c in sides.captures_iter(hud) {
+        let (owner, pal) = (text(&c[3]), text(&c[4]));
+        if &c[1] == "home" {
+            (f.home_owner, f.home_pal) = (owner, pal);
+        } else {
+            (f.away_owner, f.away_pal) = (owner, pal);
+        }
+        if &c[2] == "won" {
+            f.winner = c[1].to_string();
+        }
+    }
+    if f.winner.is_empty() || f.home_owner.is_empty() || f.away_owner.is_empty() {
+        return None;
+    }
+    f.ko = regex!(r#"<span class="is-end">([\d:]+)</span>"#).captures(hud).map(|c| c[1].to_string());
+    f.winner_hp_left = regex!(r#"<span class="is-(home|away)">\w+ HP (\d+)%</span>"#)
+        .captures_iter(hud)
+        .find(|c| c[1] == f.winner)
+        .and_then(|c| c[2].parse().ok());
+    Some(f)
 }
 
 pub fn parse_duel(page: &str) -> Duel {
@@ -1508,6 +1557,35 @@ mod tests {
         assert_eq!(f.hits, parse_duel(&page).hits);
         assert!(!f.hits.is_empty() && f.secs >= f.hits.iter().map(|h| h.t).max().unwrap(), "{} hits, {}s", f.hits.len(), f.secs);
         assert_eq!(parse_live_fight(r#"<div class="lp-hud">picks open</div>"#), None, "before the bell there's no chart");
+    }
+
+    /// Straight after the K.O. ("Last duel") the HUD already says who won, though the recent list doesn't yet.
+    #[test]
+    fn reads_the_fight_just_finished_from_the_hud() {
+        let f = parse_finished(&page("hud-done.html")).expect("a finished bout");
+        assert_eq!(
+            f,
+            Finished {
+                home_owner: "player-01".into(),
+                away_owner: "player-02".into(),
+                home_pal: "Turtacle Terra".into(),
+                away_pal: "Souffline".into(),
+                winner: "away".into(),
+                ko: Some("0:12".into()),
+                winner_hp_left: Some(70),
+            }
+        );
+        let fighting = page("hud-done.html").replace(r#"<div class="bc is-done""#, r#"<div class="bc""#);
+        assert_eq!(parse_finished(&fighting), None, "a fight still on has no result");
+        assert_eq!(parse_finished(&page("duel-4702.html")), None);
+        let q = |home: &str, away: &str| QueueItem { home: home.into(), away: away.into(), ..Default::default() };
+        let state = State {
+            hud: Some(page("hud-done.html")),
+            queue: vec![q("player-01", "player-02"), q("player-03", "player-04")],
+            ..Default::default()
+        };
+        let next: Vec<_> = state.upcoming().into_iter().map(|q| q.home).collect();
+        assert_eq!(next, ["player-03"], "the fight just finished isn't up next");
     }
 
     #[test]

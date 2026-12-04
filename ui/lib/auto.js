@@ -97,13 +97,18 @@ export function column(a) {
   // a line each, so neither breaks in the middle: where the bets go, then today's tally
   const today = a.today?.[0] ? `Today <b>${fmt(a.today[0])}</b> bet${a.today[0] === 1 ? '' : 's'} · <b>${fmt(a.today[1])}</b> credits` : '';
   const cd = a.phase === 'countdown' && a.countdown_until;
+  // a time call waiting out slow mode: its own countdown, with nothing to cancel
+  const wait = a.phase === 'sending' && a.countdown_until;
+  const secs = (until) => Math.max(1, Math.ceil((until - Date.now()) / 1000));
   const status = !a.armed
     ? `<span class="dot idle"></span>Off · arm it for this session`
     : a.problem
       ? `<span class="bad">Can't bet: ${esc(a.problem)}</span>`
       : cd
-        ? `<span class="dot"></span><b>${esc(a.command)}</b> in <b id="kcd">${Math.max(1, Math.ceil((a.countdown_until - Date.now()) / 1000))}</b>s <button class="btn sm ghost" id="kcx">Cancel</button>`
-        : `<span class="dot ${a.phase === 'done' && a.bet && ['failed', 'unconfirmed'].includes(a.bet.status) ? 'bad' : a.phase === 'waiting' || a.phase === 'idle' ? 'idle' : ''}"></span>${a.bet ? `${statusChip(a.bet.status)} <b>${esc(a.bet.command)}</b> ` : ''}${esc(a.message || 'Armed')}`;
+        ? `<span class="dot"></span><b>${esc(a.command)}</b> in <b id="kcd">${secs(a.countdown_until)}</b>s <button class="btn sm ghost" id="kcx">Cancel</button>`
+        : wait
+          ? `<span class="dot"></span>${esc(a.message)} in <b id="kcd">${secs(a.countdown_until)}</b>s`
+          : `<span class="dot ${a.phase === 'done' && a.bet && ['failed', 'unconfirmed'].includes(a.bet.status) ? 'bad' : a.phase === 'waiting' || a.phase === 'idle' ? 'idle' : ''}"></span>${a.bet ? `${statusChip(a.bet.status)} <b>${esc(a.bet.command)}</b> ` : ''}${esc(a.message || 'Armed')}`;
   return `<div class="kcol"><div class="panel kpanel"><div class="ph"><h3>Auto bet</h3><button class="tog ${a.armed ? 'on' : ''}" id="karm" aria-pressed="${!!a.armed}" aria-label="Arm auto bet"></button></div>
     <div class="kst">${status}</div>
     <div class="ksub"><span>${where}</span>${today ? `<span>${today}</span>` : ''}</div>${streamLine(a.stream)}</div>

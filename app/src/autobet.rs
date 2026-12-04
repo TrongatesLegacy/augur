@@ -1284,7 +1284,9 @@ fn time_call(
         return skip(&format!("too late for a time call ({}s into picks)", s.time_latest_secs));
     }
     let _ = autobet::set_time(conn, id, Some(command), Some(line), "waiting", None);
-    set_phase(app, shared, "sending", &format!("Time call {command} ({line}s line) in {}s", wait.as_secs()), command, None, None);
+    // the wait counts down on Live like the bet's own
+    let until = now_ms() + wait.as_millis() as u64;
+    set_phase(app, shared, "sending", &format!("Time call {command} ({line}s line)"), command, Some(until), None);
     std::thread::sleep(wait);
     if !shared.live.lock().unwrap().picks_open {
         return skip("picks closed before the time call");

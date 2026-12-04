@@ -14,7 +14,7 @@ use augur_engine::revisions::{self, Revision, Trigger};
 use augur_engine::site::{self, State};
 use augur_engine::stake::{self, Stake};
 use augur_engine::sync::{DeviceFile, SyncState};
-use augur_engine::{autobet, db, learn, model, rusqlite};
+use augur_engine::{autobet, db, learn, model, pool, rusqlite};
 use base64::Engine;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -287,6 +287,7 @@ fn sync_loop(app: AppHandle, shared: Arc<Shared>, gen: u64) {
         }
     };
     let mut last_error = String::new();
+    let mut panel = PanelReader::default();
     while !shared.stop.load(Ordering::Relaxed) && current() {
         let poll = shared.settings.lock().unwrap().poll_wait(roll());
         let mut has_duel = false;
@@ -307,6 +308,7 @@ fn sync_loop(app: AppHandle, shared: Arc<Shared>, gen: u64) {
         match fetched {
             Ok(state) => {
                 shared.busy.store(state.busy(), Ordering::Relaxed);
+                panel.look(&shared, &state);
                 has_duel = state.home.is_some() && state.away.is_some();
                 if let Ok(conn) = shared.db() {
                     // picks have closed on the fight up: its call stands as it is now (a re-call at the bell is kept apart)
@@ -879,6 +881,48 @@ async fn player(shared: tauri::State<'_, Arc<Shared>>, name: String) -> Cmd<Play
 const OWN_FRESH: Duration = Duration::from_secs(600);
 /// The pause between reading one pal's price and the next.
 const PRICE_PACE: Duration = Duration::from_millis(900);
+
+/// Reads your picks panel (signed in) while a fight is up and for a while after, for the money breakdown
+/// (`augur_engine::pool`): the pool before picks lock, and your last pick's result with what its time call made. It
+/// never reaches a call, a stake or auto betting's decisions.
+#[derive(Default)]
+struct PanelReader {
+    last: Option<Instant>,
+    until: Option<Instant>,
+    /// the session, read again now and then rather than on every look
+    cookie: Option<(Instant, String)>,
+}
+
+/// How often the panel is read while a fight is up.
+const PANEL_EVERY: Duration = Duration::from_secs(10);
+/// How long after a fight it's still read: your last pick's result, with its time call's line, shows then (and later
+/// without it).
+const PANEL_AFTER: Duration = Duration::from_secs(120);
+const COOKIE_FOR: Duration = Duration::from_secs(300);
+
+impl PanelReader {
+    fn look(&mut self, shared: &Shared, state: &State) {
+        let phase = state.bets.as_ref().and_then(|b| b.get("state")).and_then(|s| s.as_str());
+        let now = Instant::now();
+        if state.live || matches!(phase, Some("open" | "locked")) {
+            self.until = Some(now + PANEL_AFTER);
+        }
+        let due = self.until.is_some_and(|t| now < t) && self.last.is_none_or(|t| now - t >= PANEL_EVERY);
+        // reading your own picks is what Settings' bets import is for
+        if !due || !shared.settings.lock().unwrap().import_bets {
+            return;
+        }
+        self.last = Some(now);
+        if !self.cookie.as_ref().is_some_and(|(at, _)| at.elapsed() < COOKIE_FOR) {
+            self.cookie = secure::load(&shared.dir).map(|c| (now, c));
+        }
+        let Some((_, cookie)) = &self.cookie else { return };
+        let (Ok(Some(html)), Ok(conn)) = (site::pick_panel(cookie), shared.db()) else { return };
+        if let Some(p) = pool::parse_panel(&html) {
+            let _ = pool::record(&conn, &p, now_ms());
+        }
+    }
+}
 
 /// Your account name and session, when signed in.
 fn signed_in(shared: &Shared) -> Option<(String, String)> {

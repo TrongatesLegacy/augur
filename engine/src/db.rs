@@ -137,6 +137,9 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("auto_bets", "time_check", "TEXT"),
 ];
 
+/// The time-call scoring's version: a store scored by an older one is scored again.
+const TIME_SCORING: &str = "3";
+
 fn migrate(conn: &Connection) -> Result<()> {
     for (table, column, kind) in ADDED {
         let has: i64 =
@@ -146,10 +149,11 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
     }
     stamp_default_staking(conn)?;
-    // time calls scored before a pool share could come without the reply showing one: scored again
-    if meta_get(conn, "time_scoring")?.is_none() {
+    // time calls scored by an older rule (before a pool share could come without the reply showing one, then before
+    // the bot's own rates were used): scored again
+    if meta_get(conn, "time_scoring")?.as_deref() != Some(TIME_SCORING) {
         conn.execute("UPDATE auto_bets SET time_outcome = NULL, time_extra = NULL, time_check = NULL", [])?;
-        meta_set(conn, "time_scoring", "2")?;
+        meta_set(conn, "time_scoring", TIME_SCORING)?;
     }
     let indexed: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'one_call'", [], |r| r.get(0))?;
     if indexed == 0 {
@@ -179,6 +183,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.execute_batch(crate::autobet::SCHEMA)?;
     conn.execute_batch(crate::revisions::SCHEMA)?;
     conn.execute_batch(crate::stream::SCHEMA)?;
+    conn.execute_batch(crate::pool::SCHEMA)?;
     migrate(&conn)?;
     Ok(conn)
 }
@@ -189,6 +194,7 @@ pub fn open_memory() -> Result<Connection> {
     conn.execute_batch(crate::autobet::SCHEMA)?;
     conn.execute_batch(crate::revisions::SCHEMA)?;
     conn.execute_batch(crate::stream::SCHEMA)?;
+    conn.execute_batch(crate::pool::SCHEMA)?;
     migrate(&conn)?;
     Ok(conn)
 }

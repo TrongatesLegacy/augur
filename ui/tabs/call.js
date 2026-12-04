@@ -1,7 +1,7 @@
 // History › one call's breakdown: the two pals and the result, how the duel went (each side's HP over the fight,
 // from its tape, and the damage by move), and how the model came to its call (the three factors added up on the
 // log-odds scale, the tale of the tape and the settings it used). Opened from a row in Augur's calls or Your bets.
-import { AUTO_STATUS, timeBits, timeCall, viaChip } from '../lib/auto.js';
+import { AUTO_STATUS, breakdown, timeBits, timeCall, viaChip } from '../lib/auto.js';
 import { invoke } from '../lib/bridge.js';
 import { esc, fmt, pct, signed } from '../lib/format.js';
 import { streamChip, wireShots } from '../lib/shots.js';
@@ -86,8 +86,11 @@ function ledger(d) {
   const ko = f?.ko || c.ko;
   const hp = f?.winner_hp_left ?? c.winner_hp_left;
   const col = (label, value) => `<div class="lc"><span class="ll">${label}</span><span class="lv">${value}</span></div>`;
-  const made = (n, est) =>
-    n == null ? '' : `<em class="${n > 0 ? 'ok' : n < 0 ? 'bad' : 'muted'}">${signed(n)}${est ? '<small title="Estimated at your usual payout"> est.</small>' : ''}</em>`;
+  // `split`: what the result was made of, on hover
+  const made = (n, est, split) =>
+    n == null
+      ? ''
+      : `<em class="${n > 0 ? 'ok' : n < 0 ? 'bad' : 'muted'}${split ? ' split' : ''}"${split ? ` title="${esc(split)}"` : ''}>${signed(n)}${est ? '<small title="Estimated at your usual payout"> est.</small>' : ''}</em>`;
   // yours as the chat command, like Augur's (the amount and the pal are on hover)
   const cmd = (side, n) => `${side === 'home' ? '!h' : '!a'} ${n}`;
   // the time call after auto bet's bet sits with the K.O. it was called on: the command and line, how it went and what
@@ -110,7 +113,7 @@ function ledger(d) {
     const how = b.staking ? ` title="${esc(b.staking)}"` : '';
     cols.push(col('Augur’s bet', b.augur_stake ? `<b${how}>${esc(b.augur_command)}</b>${made(b.augur_result, b.estimated)}` : `<small${how}>sat out</small>`));
     if (d.bets_read) {
-      const you = b.backed ? `<b title="${fmt(b.stake)} on ${esc(pal(c, b.backed))}">${cmd(b.backed, b.stake)}</b>${made(b.result)}` : '<small>no bet</small>';
+      const you = b.backed ? `<b title="${fmt(b.stake)} on ${esc(pal(c, b.backed))}">${cmd(b.backed, b.stake)}</b>${made(b.result, false, placed ? breakdown(a, b.result) : null)}` : '<small>no bet</small>';
       const tag = placed ? viaChip(b.via) : trouble || `<span class="lab ${b.label}">${BET_LABELS[b.label]}</span>${b.via?.double ? viaChip(b.via) : ''}`;
       cols.push(col(`Your bet ${tag}`, you));
       trouble = '';

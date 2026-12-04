@@ -159,7 +159,8 @@ impl QueueItem {
     }
 }
 
-/// The parts of /api/state.php Augur uses. The crowd split (`call.crowd`) is deliberately not read: picks stand
+/// The parts of /api/state.php Augur uses for the call. The crowd split (`call.crowd`) is deliberately not read, and
+/// your picks panel with the pool (`pick_panel`) is read apart, for the money side only: picks stand
 /// on stats, types, moves and history alone.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
@@ -1303,6 +1304,14 @@ pub fn pet_and_hall(cookie: &str) -> Result<(Option<Pet>, Option<Hall>)> {
 pub fn picks(user_key: &str, page: u32, cookie: &str) -> Result<Option<(PicksPage, Option<u64>)>> {
     let body = fetch_once(&format!("{BASE}/u/{user_key}?bp={page}"), Some(cookie))?;
     Ok(parse_picks(&body).map(|p| (p, parse_balance(&body))))
+}
+
+/// Your picks panel (the live state's `pick.html`, which only comes signed in): the pool while picks are open and your
+/// last pick's result (`pool::parse_panel`). None when the state has no panel for this session. One GET, no retries.
+pub fn pick_panel(cookie: &str) -> Result<Option<String>> {
+    let v: serde_json::Value =
+        serde_json::from_str(&fetch_once(STATE_URL, Some(cookie))?).map_err(|e| Error::Parse(format!("the live state: {e}")))?;
+    Ok(v["pick"]["html"].as_str().map(str::to_string))
 }
 
 /// Kick's channel address for a name: lower case, underscores as dashes. None for anything that isn't a Kick name.

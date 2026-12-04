@@ -8,7 +8,7 @@ Calls the fights on [PalDuels](https://palduels.com/live) (chat-run Palworld due
 - **Changing the model:** use the `tune-model` skill. The developer is happy for the logic to adapt as results come in, but re-test first, and say when a setting was scored on the same calls it was fitted to.
 - **End of stream:** use the `stream-recap` skill.
 - **Deep analysis or a health check** across all the data: use the `data-review` skill.
-- **No crowd data.** Never use or fetch chat or crowd picks (the state's `call.crowd`), and don't move a pick because chat disagrees.
+- **No crowd data in the call.** Nothing the crowd does (chat, the "call it" split in the state's `call.crowd`, the betting pool) may shape a call, a stake or auto betting's decisions, and don't move a pick because chat disagrees. Keeping the pool and your results for the money side is fine: `pool` stores them to split a bet's profit into fixed rate, time call and pool share, and a test keeps them out of the model, the prediction, staking and the learner.
 - **Be gentle with the site.** It rate-limits bursts (HTTP 429). Fetch through `augur_engine::site` (it backs off), keep parallel fetches at 4 or fewer, and pace backfills (`backfill::Pacer`).
 - **Pal art** comes from palduels.com on demand and is cached locally for personal use. Never commit or bundle it.
 - **The repo is public.** Never commit the developer's own calls, bets, balance or database, or a real player's name (saved pages use `player-NN`; the stream is "the-stream"). Test data is made up or scrubbed. Their real calls live in their data folder, with a backup at `data/calls-real-19.jsonl` (gitignored).

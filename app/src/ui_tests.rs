@@ -947,7 +947,7 @@ const MAIN_DRIVER: &str = r#"
           await sleep(200);
           document.querySelector('#main tr[data-call]')?.click();
           await sleep(300);
-          return { text: document.querySelector('.ledger')?.innerText || '', cols: document.querySelectorAll('.ledger .lc').length, spills: spills() };
+          return { text: document.querySelector('.ledger')?.innerText || '', cols: document.querySelectorAll('.ledger .lc').length, spills: spills(), split: document.querySelector('.ledger em.split')?.title || '' };
         };
         const reply = '1100 on AWAY - if it wins you get 1320 (1.2x), it was placed before the bell';
         out.callAuto = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply } });
@@ -956,6 +956,10 @@ const MAIN_DRIVER: &str = r#"
         const pool = '1100 on AWAY - if it wins you get 1375 (1.25x) +~200 pool share (1575 total so far, moves until lock), if it loses you get 0';
         out.callTimePool = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply: pool, ...timed } });
         out.callTimeLate = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply, ...timed, time_check: "by the rule: the payout has a pool share the reply didn't show" } });
+        // a won auto bet's result, split on hover: its fixed rate, its time call as the site said, and the pool share
+        const won = { ...full.bet, via: { via: 'auto', status: 'confirmed' }, stake: 5000, result: 2699 };
+        const wonReply = '5000 on HOME (max for you: 5000) - if it wins you get 6250 (1.25x) +~1850 pool share (8100 total so far, moves until lock)';
+        out.callSplit = await ledger({ ...full, bet: won, auto_bet: { status: 'confirmed', command: '!h all', amount: 5000, reply: wonReply, ...timed, time_outcome: 'wrong', time_extra: -601, time_check: 'stated by the site: K.O. 0:26, under 20s: the time call missed, 601 credits less.' } });
         out.callSkip = await ledger({ ...full, auto_bet: { status: 'skipped', command: full.bet.augur_command, reason: 'you bet on it yourself' } });
         out.callFail = await ledger({ ...full, auto_bet: { status: 'unconfirmed', command: full.bet.augur_command, reason: 'the bot never answered it' } });
         DATA.call_detail = full;
@@ -1228,8 +1232,10 @@ fn a_time_call_shows_in_the_breakdown() {
     let detail = data.pointer_mut("/call_detail").expect("a call in the fixture");
     let command = detail["bet"]["augur_command"].clone();
     detail["bet"]["via"] = json!({ "via": "auto", "status": "confirmed" });
+    detail["bet"]["stake"] = json!(5000);
+    detail["bet"]["result"] = json!(2961);
     detail["auto_bet"] = json!({
-        "status": "confirmed", "command": command, "time_status": "confirmed", "time_command": "!t u", "time_line": 22,
+        "status": "confirmed", "command": command, "amount": 5000, "time_status": "confirmed", "time_command": "!t u", "time_line": 22,
         "time_outcome": "right", "time_extra": 1250, "time_check": "by the rule: a pool share hides the payout",
         "reply": "5000 on AWAY - if it wins you get 6250 (1.25x) +~368 pool share (6618 total so far, moves until lock), if it loses you get 0"
     });
@@ -1487,6 +1493,13 @@ fn every_tab_renders_headless() {
             && timed["spills"] == json!([]),
         "the breakdown shows the time call, its line, the kind of bet, how it went and what it added: {timed}"
     );
+    assert_eq!(
+        r["callSplit"]["split"],
+        json!("Fixed rate +1,250 (1.25x) · time call −601, as the site said · pool share +2,050"),
+        "a won auto bet's result shows what it was made of: {}",
+        r["callSplit"]
+    );
+    assert_eq!(r["callTime"]["split"], json!(""), "a lost bet has nothing to split");
     for case in ["callTimePool", "callTimeLate"] {
         assert!(
             text_of(&r[case]).contains("!t u 18s · pool · right"),

@@ -2,7 +2,10 @@
 
 Augur is in beta, so versions start with 0. Every update raises the last number (0.1.0 → 0.1.1 → 0.1.2 …). The middle number only goes up for a big milestone. Version 1.0 will be the first finished release.
 
-## 0.1.44 (current)
+## 0.1.45 (current)
+- A perfect K.O.'s time call is scored, and a won bet's split doesn't count it as pool share
+
+## 0.1.44
 - Each win's result splits into its fixed rate, time call and pool share, with time calls valued as the site says
 - Live shows the fight just finished straight away, and a time call's wait counts down
 

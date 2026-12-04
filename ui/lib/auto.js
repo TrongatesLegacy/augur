@@ -72,7 +72,9 @@ export function breakdown(a, result) {
   const time = timed ? a.time_extra || 0 : 0;
   const parts = [`Fixed rate ${signed(fixed)} (${rate}x)`];
   if (timed) parts.push(`time call ${signed(time)}${/^stated/.test(a.time_check || '') ? ', as the site said' : ', by the rule'}`);
-  parts.push(`pool share ${signed(result - fixed - time)}`);
+  // a time call that went in but isn't scored yet (no K.O. time): what's left is its share and the pool's together
+  const unscored = a.time_command && !a.time_outcome && ['confirmed', 'sent', 'unconfirmed'].includes(a.time_status);
+  parts.push(`${unscored ? 'time call and pool share' : 'pool share'} ${signed(result - fixed - time)}${unscored ? ' (the time call isn’t scored yet)' : ''}`);
   return parts.join(' · ');
 }
 

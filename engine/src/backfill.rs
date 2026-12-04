@@ -210,7 +210,7 @@ pub fn catch_up(conn: &Connection, latest: u64, pacer: &mut Pacer, ctl: &Control
     if ctl.stop.load(Ordering::Relaxed) || pacer.gave_up {
         return Ok(fetched);
     }
-    Ok(fetched + fetch_duels(conn, db::misdated_duels(conn)?, "catchup", false, true, pacer, ctl)?)
+    Ok(fetched + fetch_duels(conn, db::misread_duels(conn)?, "catchup", false, true, pacer, ctl)?)
 }
 
 /// The whole backfill: species first (the Pals tab and the model need them; every species is read again once a

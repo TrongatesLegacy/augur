@@ -179,6 +179,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.execute_batch(crate::autobet::SCHEMA)?;
     conn.execute_batch(crate::revisions::SCHEMA)?;
     conn.execute_batch(crate::stream::SCHEMA)?;
+    conn.execute_batch(crate::pool::SCHEMA)?;
     migrate(&conn)?;
     Ok(conn)
 }
@@ -189,6 +190,7 @@ pub fn open_memory() -> Result<Connection> {
     conn.execute_batch(crate::autobet::SCHEMA)?;
     conn.execute_batch(crate::revisions::SCHEMA)?;
     conn.execute_batch(crate::stream::SCHEMA)?;
+    conn.execute_batch(crate::pool::SCHEMA)?;
     migrate(&conn)?;
     Ok(conn)
 }

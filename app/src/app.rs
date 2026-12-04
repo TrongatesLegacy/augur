@@ -269,6 +269,14 @@ pub(crate) fn update_tray(app: &AppHandle, shared: &Shared) {
     let _ = app;
 }
 
+/// A fight's result, as a notification (when they're on).
+fn announce(app: &AppHandle, shared: &Shared, r: &LastResult) {
+    if shared.settings.lock().unwrap().notify_result {
+        let ko = r.ko.as_ref().map(|k| format!(" · K.O. {k}")).unwrap_or_default();
+        notify(app, &format!("{} won {}", r.winner_pal, if r.right { "✓" } else { "✕" }), &format!("{} vs {}{ko}", r.home_pal, r.away_pal));
+    }
+}
+
 pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
@@ -288,6 +296,10 @@ fn sync_loop(app: AppHandle, shared: Arc<Shared>, gen: u64) {
     };
     let mut last_error = String::new();
     let mut panel = PanelReader::default();
+    // the call on the fight just finished, from the HUD, until the site's recent list has it and it settles; and the
+    // last call whose result was announced, so settling it doesn't say so again
+    let mut finished: Option<views::JustFinished> = None;
+    let mut announced: Option<i64> = None;
     while !shared.stop.load(Ordering::Relaxed) && current() {
         let poll = shared.settings.lock().unwrap().poll_wait(roll());
         let mut has_duel = false;
@@ -328,28 +340,32 @@ fn sync_loop(app: AppHandle, shared: Arc<Shared>, gen: u64) {
                                 let r = LastResult {
                                     home_pal: c.home_pal.clone(),
                                     away_pal: c.away_pal.clone(),
-                                    winner_pal: winner_pal.clone(),
+                                    winner_pal,
                                     right: c.right(),
                                     prob: c.prob,
                                     ko: c.ko.clone(),
                                     hp_left: c.winner_hp_left,
                                 };
-                                if shared.settings.lock().unwrap().notify_result {
-                                    notify(
-                                        &app,
-                                        &format!("{} won {}", winner_pal, if c.right() { "✓" } else { "✕" }),
-                                        &format!(
-                                            "{} vs {}{}",
-                                            c.home_pal,
-                                            c.away_pal,
-                                            c.ko.as_ref().map(|k| format!(" · K.O. {k}")).unwrap_or_default()
-                                        ),
-                                    );
+                                if announced != Some(c.id) {
+                                    announce(&app, &shared, &r);
                                 }
                                 shared.live.lock().unwrap().last_result = Some(r);
                             }
                         }
                     }
+                    // the fight just finished, straight from the HUD: the recent list (and so settling) is a minute
+                    // or two behind
+                    if let Some(j) =
+                        state.hud.as_deref().and_then(site::parse_finished).and_then(|f| views::just_finished(&conn, &f).ok().flatten())
+                    {
+                        if announced != Some(j.call) {
+                            announced = Some(j.call);
+                            announce(&app, &shared, &j.result);
+                        }
+                        shared.live.lock().unwrap().last_result = Some(j.result.clone());
+                        finished = Some(j);
+                    }
+                    finished = finished.filter(|j| db::call_open(&conn, j.call).unwrap_or(false));
                     let est = |side: &str| {
                         site::parse_stats(state.hud.as_deref().unwrap_or(""))
                             .get(side)
@@ -427,9 +443,13 @@ fn sync_loop(app: AppHandle, shared: Arc<Shared>, gen: u64) {
                     let t = history::tally(&calls, Some(&day));
                     let staking = shared.settings.lock().unwrap().staking.clone();
                     let off_air = if has_duel { None } else { views::off_air(&conn, &staking).ok() };
+                    let (t, off_air) = match &finished {
+                        Some(j) => ((t.right + j.result.right as usize, t.total + 1), off_air.map(|o| o.with_finished(j, &day))),
+                        None => ((t.right, t.total), off_air),
+                    };
                     let profit = bets::profit_on(&conn, &day).ok().flatten();
                     let mut live = shared.live.lock().unwrap();
-                    live.today = (t.right, t.total);
+                    live.today = t;
                     live.today_profit = profit;
                     live.off_air = off_air;
                 }
@@ -456,7 +476,8 @@ fn sync_loop(app: AppHandle, shared: Arc<Shared>, gen: u64) {
             shared.sync.lock().unwrap().snapshot_now = true;
             shared.sync_now.store(true, Ordering::Relaxed);
         }
-        let wait = if has_duel { poll } else { Duration::from_secs(30) };
+        // a fight just finished and not settled yet: keep up the pace so its result lands while it's still news
+        let wait = if has_duel || finished.is_some() { poll } else { Duration::from_secs(30) };
         let end = Instant::now() + wait;
         while Instant::now() < end && !shared.stop.load(Ordering::Relaxed) {
             beat("waiting for the next look at the site");

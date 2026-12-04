@@ -562,6 +562,24 @@ pub fn close_call(conn: &Connection, home_owner: &str, away_owner: &str, at: Opt
     Ok(())
 }
 
+/// The call (not a late-only one) still waiting on the fight between these two: its id, pick and chance. The one that
+/// counts when there's more than one, as `FIRST_CALL` orders them.
+pub fn waiting_call(conn: &Connection, home_owner: &str, away_owner: &str) -> Result<Option<(i64, String, f64)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, pick, prob FROM predictions WHERE status = 'open' AND COALESCE(late_only, 0) = 0 AND home_owner = ?1 COLLATE NOCASE
+             AND away_owner = ?2 COLLATE NOCASE ORDER BY COALESCE(seen_at, 0), pick, prob, id LIMIT 1",
+            params![home_owner, away_owner],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+
+/// The call is still waiting on its fight (not settled or skipped).
+pub fn call_open(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row("SELECT status = 'open' FROM predictions WHERE id = ?", [id], |r| r.get(0)).optional()?.unwrap_or(false))
+}
+
 /// How long picks usually stay open, from the calls Augur saw open and close (seconds): the median, and over how
 /// many. A call first seen part-way through its window counts short, so this leans low, which is the safe side.
 pub fn picks_window(conn: &Connection) -> Result<Option<(u64, usize)>> {

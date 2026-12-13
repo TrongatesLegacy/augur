@@ -2,7 +2,13 @@
 
 Augur is in beta, so versions start with 0. Every update raises the last number (0.1.0 → 0.1.1 → 0.1.2 …). The middle number only goes up for a big milestone. Version 1.0 will be the first finished release.
 
-## 0.1.45 (current)
+## 0.1.46 (current)
+- Update serde_json for three security advisories
+- A time call's odd payout is logged once
+- The model learns the home side's edge from real calls
+- The stream reader no longer drops a 4 that its comma runs into
+
+## 0.1.45
 - A perfect K.O.'s time call is scored, and a won bet's split doesn't count it as pool share
 
 ## 0.1.44

@@ -597,6 +597,8 @@ pub struct ModelCall {
     pub p_home: f64,
     /// the total was divided by this for moves the site doesn't list (1: not at all)
     pub doubt: f64,
+    /// then the home side's edge was added (log-odds; 0 until the learner finds one)
+    pub home_edge: f64,
     /// the model re-run on the call's fighters with its settings (None without fighters or records)
     pub score: Option<model::Score>,
     /// the factors came from that re-run, not the call as stored (older calls didn't keep them)
@@ -1016,7 +1018,17 @@ fn model_call(c: &db::CallRecord, s: &model::Settings) -> Option<ModelCall> {
     let doubt = c.fighters.as_ref().map_or(1.0, |(h, a)| model::doubt(&h.fighter, &a.fighter));
     let parts = c.fighters.as_ref().map(|(h, a)| stats_parts(s, &h.fighter, &a.fighter)).unwrap_or_default();
     let summary = summary(c, &parts, &factors);
-    Some(ModelCall { factors, total, p_home: model::sigmoid(total / doubt), doubt, score, rescored, parts, summary })
+    Some(ModelCall {
+        factors,
+        total,
+        p_home: model::sigmoid(total / doubt + s.home_edge),
+        doubt,
+        home_edge: s.home_edge,
+        score,
+        rescored,
+        parts,
+        summary,
+    })
 }
 
 fn side_detail(s: &model::Settings, me: &model::Fighter, them: &model::Fighter) -> SideDetail {

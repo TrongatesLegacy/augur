@@ -28,7 +28,8 @@ const SAME_CHANGE_MS: u64 = 30 * 60 * 1000;
 pub const GRADUAL_PRIOR: usize = 60;
 /// Records on real calls, and how much moves' real hit sizes count: past duels, at base stats, say one thing about
 /// each and real calls another, so neither is trusted outright. Hit size goes first, as the records sit on top of it.
-const GRADUAL: [&str; 2] = ["HIT_WEIGHT", "SPECIES_LIVE"];
+/// The home side's edge only real calls can show (past duels are scored without it).
+const GRADUAL: [&str; 3] = ["HIT_WEIGHT", "SPECIES_LIVE", "HOME_EDGE"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,7 +44,7 @@ struct Knob {
     grid: &'static [f64],
 }
 
-const KNOBS: [Knob; 10] = [
+const KNOBS: [Knob; 11] = [
     Knob { key: "TYPE_BONUS", source: Source::PastDuels, grid: &[1.0, 1.1, 1.25, 1.4, 1.5, 1.65, 1.8, 2.0, 2.25, 2.5] },
     Knob { key: "TYPE_RESIST", source: Source::PastDuels, grid: &[1.0, 1.1, 1.25, 1.4, 1.5, 1.65, 1.8, 2.0] },
     Knob { key: "POWER_EXP", source: Source::PastDuels, grid: &[0.0, 0.1, 0.2, 0.3, 0.35, 0.4, 0.5, 0.65, 0.8, 1.0] },
@@ -55,6 +56,8 @@ const KNOBS: [Knob; 10] = [
     Knob { key: "SPECIES_LIVE", source: Source::LiveCalls, grid: &[0.0, 0.25, 0.5, 0.75, 1.0, 1.2, 1.4, 1.6, 2.0] },
     // per 10 points of the site's power score; past duels showed nothing, so only real calls that have it decide
     Knob { key: "PAL_RANK_WEIGHT", source: Source::LiveCalls, grid: &[0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5] },
+    // gradual, so its grid is `gradual`'s range
+    Knob { key: "HOME_EDGE", source: Source::LiveCalls, grid: &[] },
 ];
 
 /// One setting after a learning run.
@@ -134,17 +137,21 @@ fn is_gradual(key: &str) -> bool {
     GRADUAL.contains(&key)
 }
 
-/// How far a gradual setting moves at a time. It stays where the last run left it until its target is a whole step
-/// away: rounding alone sent SPECIES_LIVE 0.95 ↔ 1.0 and HIT_WEIGHT 0.2 ↔ 0.25 on nearly every result of 24-29 Nov,
-/// each for about 0.0003 of log loss, re-calling the fight that was up and filling the change log.
+/// How far a gradual setting moves at a time.
 const GRADUAL_STEP: f64 = 0.05;
+/// It stays where the last run left it until its target is this far away. Rounding alone sent SPECIES_LIVE 0.95 ↔
+/// 1.0 and HIT_WEIGHT 0.2 ↔ 0.25 on nearly every result of 24-29 Nov; holding for a step still left SPECIES_LIVE
+/// wandering 0.9-1.1 on 3-12 Dec (13 changes in nine days) with no gain on the held-back calls (0.6449 either way),
+/// each change re-calling the fight that was up. Two steps.
+const GRADUAL_HOLD: f64 = 2.0 * GRADUAL_STEP;
 
-/// A gradual setting: `gradual`'s target, or where the `last` run left it while the target is within a step of that.
+/// A gradual setting: `gradual`'s target, or where the `last` run left it while the target is within `GRADUAL_HOLD`.
 fn gradual_from(key: &str, calls: &[CallRecord], s: &Settings, last: &Settings) -> f64 {
     let target = gradual(key, calls, s);
     match last.get(key) {
-        Some(was) if (target - was).abs() < GRADUAL_STEP - 1e-9 => was,
-        _ => (target / GRADUAL_STEP).round() * GRADUAL_STEP,
+        Some(was) if (target - was).abs() < GRADUAL_HOLD - 1e-9 => was,
+        // to two places, so the log reads 0.3 rather than 0.30000000000000004
+        _ => ((target / GRADUAL_STEP).round() * GRADUAL_STEP * 100.0).round() / 100.0,
     }
 }
 
@@ -153,13 +160,15 @@ fn gradual_from(key: &str, calls: &[CallRecord], s: &Settings, last: &Settings) 
 /// duels' species weight; hit size starts at 0, since past duels saw no gain from it (on 14 Nov 0.5 took their log
 /// loss 0.661 -> 0.675, while the 87 real calls went 0.548 -> 0.536 and both halves of them agreed).
 fn gradual(key: &str, calls: &[CallRecord], s: &Settings) -> f64 {
-    let (prior, top): (f64, f64) = match key {
-        "SPECIES_LIVE" => (s.species_weight, 2.0),
-        _ => (0.0, 1.0),
+    let (prior, bottom, top): (f64, f64, f64) = match key {
+        "SPECIES_LIVE" => (s.species_weight, 0.0, 2.0),
+        // either side could have the edge
+        "HOME_EDGE" => (0.0, -0.5, 0.5),
+        _ => (0.0, 0.0, 1.0),
     };
     let loss = |v: f64| history::evaluate(calls, &s.with(key, v)).0;
-    let steps = (top * 20.0).round() as u32;
-    let best = (0..=steps).map(|i| f64::from(i) * 0.05).min_by(|a, b| loss(*a).total_cmp(&loss(*b))).unwrap_or(prior);
+    let steps = ((top - bottom) / GRADUAL_STEP).round() as u32;
+    let best = (0..=steps).map(|i| bottom + f64::from(i) * GRADUAL_STEP).min_by(|a, b| loss(*a).total_cmp(&loss(*b))).unwrap_or(prior);
     let n = calls.len() as f64;
     prior + (best - prior) * n / (n + GRADUAL_PRIOR as f64)
 }
@@ -518,10 +527,10 @@ mod tests {
         assert_eq!(k.status, if k.value == k.was { "held" } else { "changed" });
     }
 
-    /// A gradual setting stays where the last run left it while its target is within a step of that, so it doesn't
-    /// flip between neighbouring steps on each result; a target a step or more away still moves it.
+    /// A gradual setting stays where the last run left it while its target is within two steps of that, so it doesn't
+    /// wander between neighbouring steps on each result; a target further away still moves it.
     #[test]
-    fn a_gradual_setting_moves_only_a_whole_step() {
+    fn a_gradual_setting_moves_only_when_its_target_is_two_steps_away() {
         let pal = |hit: f64| Fighter {
             skills: vec![Move { name: "m".into(), el: "neutral".into(), power: 100.0, lv: 1, hit }],
             ..fighter(&["neutral"], "neutral")
@@ -533,16 +542,41 @@ mod tests {
         let snapped = (target / GRADUAL_STEP).round() * GRADUAL_STEP;
         let fresh = learn_on(&[], &calls, &start, &start, 1).settings.hit_weight;
         assert!((fresh - snapped).abs() < 1e-9, "from the start it moves to the target's step: {fresh} against {target}");
-        // last run a little off the target (as rounding leaves it): it stays
+        // last run a step and a bit off the target: it stays
         let near = if snapped > target { snapped - GRADUAL_STEP } else { snapped + GRADUAL_STEP };
-        assert!((near - target).abs() < GRADUAL_STEP);
+        assert!((near - target).abs() > GRADUAL_STEP / 2.0 && (near - target).abs() < GRADUAL_HOLD);
         let last = start.with("HIT_WEIGHT", near);
         let l = learn_on(&[], &calls, &start, &last, 1);
-        assert_eq!(l.settings.hit_weight, near, "within a step of the target: held");
+        assert_eq!(l.settings.hit_weight, near, "within two steps of the target: held");
         assert_eq!(l.knobs.iter().find(|k| k.key == "HIT_WEIGHT").unwrap().status, "held");
         // last run far from it: it moves
+        assert!(snapped >= GRADUAL_HOLD, "{snapped}");
         let far = learn_on(&[], &calls, &start, &start.with("HIT_WEIGHT", 0.0), 1).settings.hit_weight;
         assert!((far - snapped).abs() < 1e-9, "{far}");
+    }
+
+    /// Real calls between equal pals where home wins 7 in 10: the home edge starts at 0 and moves toward home, more as
+    /// the calls add up, and the past duels are scored without it.
+    #[test]
+    fn learns_the_home_sides_edge_on_real_calls() {
+        let pal = fighter(&["neutral"], "neutral");
+        let calls: Vec<CallRecord> = (0..120i64).map(|i| call(i, pal.clone(), pal.clone(), [[0.0; 2]; 2], i % 10 < 7)).collect();
+        let start = Settings::default();
+        assert_eq!(start.home_edge, 0.0);
+        let l = learn_on(&[], &calls, &start, &start, 1);
+        let k = l.knobs.iter().find(|k| k.key == "HOME_EDGE").unwrap();
+        assert_eq!((k.status.as_str(), k.source), ("changed", Source::LiveCalls));
+        // home at 70% is +0.85 on the log-odds scale; the best it can reach is 0.5, and 120 calls take it 2/3 of the way
+        assert!(l.settings.home_edge > 0.25 && l.settings.home_edge <= 0.5, "{:?}", l.settings);
+        let few = learn_on(&[], &calls[..20], &start, &start, 1);
+        assert!(few.settings.home_edge < l.settings.home_edge, "20 calls: {}", few.settings.home_edge);
+        // away winning moves it the other way
+        let away: Vec<CallRecord> = (0..120i64).map(|i| call(i, pal.clone(), pal.clone(), [[0.0; 2]; 2], i % 10 < 3)).collect();
+        assert!(learn_on(&[], &away, &start, &start, 1).settings.home_edge < 0.0);
+        // a past duel between equal pals stays even
+        let past =
+            [PastDuel { id: 1, home: pal.clone(), away: pal.clone(), species_rec: [[0.0; 2]; 2], pal_h2h: [0.0; 2], home_won: true }];
+        assert!((history::score_past(&past, &l.settings).log_loss - std::f64::consts::LN_2).abs() < 1e-9);
     }
 
     /// Another computer's changes come into the log once, newest first; the same change it made at about the same

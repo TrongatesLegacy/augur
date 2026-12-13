@@ -125,7 +125,7 @@ function chat(s, live) {
 }
 
 // the settings that learn from real calls (the rest learn from past duels): a column of their own
-const ON_CALLS = ['STATS_STEEPNESS', 'SPECIES_LIVE', 'COOLDOWN_EXP', 'PAL_RANK_WEIGHT'];
+const ON_CALLS = ['STATS_STEEPNESS', 'SPECIES_LIVE', 'COOLDOWN_EXP', 'PAL_RANK_WEIGHT', 'HOME_EDGE'];
 
 function modelPage(s) {
   const own = !s.model_auto;

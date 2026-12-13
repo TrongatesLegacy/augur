@@ -123,7 +123,8 @@ impl Matchups {
         let (then, was) = (rolled(self.base, ivs, &self.me.passives), rolled(self.base, self.ivs, &self.me.passives));
         let at = |i: usize, now: f64| if was[i] > 0.0 { now * then[i] / was[i] } else { now };
         let me = Fighter { hp: at(0, self.me.hp), atk: at(1, self.me.atk), def: at(2, self.me.def), ..self.me.clone() };
-        let s = s.for_calls();
+        // its own pal fights from either side
+        let s = s.for_calls().sideless();
         let (mut sum, mut weight) = (0.0, 0.0);
         for (opp, rec, w) in &self.opponents {
             sum += w * model::score(&s, &me, opp, [self.record, *rec], [0.0, 0.0]).p_home;

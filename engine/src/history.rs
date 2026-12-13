@@ -282,6 +282,7 @@ pub fn past_duels(conn: &Connection) -> R<Vec<PastDuel>> {
 
 /// Log loss and accuracy of settings on some past duels.
 pub fn score_past(duels: &[PastDuel], s: &Settings) -> Backtest {
+    let s = &s.sideless();
     let (mut loss, mut right) = (0.0, 0usize);
     for d in duels {
         let p = model::score(s, &d.home, &d.away, d.species_rec, d.pal_h2h).p_home;

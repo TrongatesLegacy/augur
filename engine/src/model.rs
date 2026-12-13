@@ -49,6 +49,14 @@ pub struct Settings {
     /// few to tell, so it learns on real calls that have it
     #[serde(default)]
     pub pal_rank_weight: f64,
+    /// How much more often the home side wins than the rest of the model says, on the log-odds scale (0 = no lean,
+    /// the start). Over the first 1,017 real calls (13 Dec) home won 54.2% where the calls said 50.4%; the best
+    /// shift was +0.18 on the first half and +0.20 on the second. Learned on real calls, a little at a time, like
+    /// SPECIES_LIVE: replayed call by call over 799 calls it settled at 0.14-0.21 and took the log loss 0.6014 ->
+    /// 0.5988, though 5 fewer calls were right (coin flips near 50%) and the replayed bets made the same money.
+    /// Past duels are scored without it (fitted on base stats, they lean neither way: home won 51% of them).
+    #[serde(default)]
+    pub home_edge: f64,
 }
 
 fn half() -> f64 {
@@ -72,13 +80,14 @@ impl Default for Settings {
             hit_weight: 0.0,
             species_live: None,
             pal_rank_weight: 0.0,
+            home_edge: 0.0,
         }
     }
 }
 
 impl Settings {
     /// Every setting's key, as settings.json and `augur tune` name them.
-    pub const KEYS: [&'static str; 10] = [
+    pub const KEYS: [&'static str; 11] = [
         "TYPE_BONUS",
         "TYPE_RESIST",
         "POWER_EXP",
@@ -89,6 +98,7 @@ impl Settings {
         "HIT_WEIGHT",
         "SPECIES_LIVE",
         "PAL_RANK_WEIGHT",
+        "HOME_EDGE",
     ];
 
     pub fn get(&self, key: &str) -> Option<f64> {
@@ -103,6 +113,7 @@ impl Settings {
             "HIT_WEIGHT" => self.hit_weight,
             "SPECIES_LIVE" => self.species_on_calls(),
             "PAL_RANK_WEIGHT" => self.pal_rank_weight,
+            "HOME_EDGE" => self.home_edge,
             _ => return None,
         })
     }
@@ -121,6 +132,7 @@ impl Settings {
             "HIT_WEIGHT" => c.hit_weight = v,
             "SPECIES_LIVE" => c.species_live = Some(v),
             "PAL_RANK_WEIGHT" => c.pal_rank_weight = v,
+            "HOME_EDGE" => c.home_edge = v,
             _ => {}
         }
         c
@@ -129,6 +141,11 @@ impl Settings {
     /// The species weight on a real call: SPECIES_LIVE once it's set, SPECIES_WEIGHT until then.
     pub fn species_on_calls(&self) -> f64 {
         self.species_live.unwrap_or(self.species_weight)
+    }
+
+    /// The settings for a fight seen from neither side (a past duel, or a pal against the field): no home lean.
+    pub fn sideless(&self) -> Settings {
+        Settings { home_edge: 0.0, ..self.clone() }
     }
 
     /// The settings a real call is scored with (its species weight is SPECIES_LIVE's).
@@ -365,7 +382,8 @@ pub fn score(s: &Settings, home: &Fighter, away: &Fighter, species_rec: [[f64; 2
     let doubt = doubt(home, away);
     let p_home = sigmoid(
         (logit(p_stats) + s.species_weight * logit(p_species) + s.pal_h2h_weight * logit(p_h2h) + s.pal_rank_weight * logit(p_rank))
-            / doubt,
+            / doubt
+            + s.home_edge,
     );
     Score { t_home, t_away, p_stats, p_species, p_h2h, p_rank, p_home, rates, doubt }
 }

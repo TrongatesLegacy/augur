@@ -21,6 +21,7 @@ const SETTINGS = [
   ['COOLDOWN_EXP', 'Cooldowns', (v) => `^${v}`],
   ['HIT_WEIGHT', 'Real hit size', (v) => `^${v}`],
   ['PAL_RANK_WEIGHT', 'Pal rank', (v) => `×${v}`],
+  ['HOME_EDGE', 'Home edge', (v) => `${v > 0 ? '+' : ''}${v}`],
 ];
 
 // a fight still to come: no winner yet
@@ -143,8 +144,17 @@ export function waterfall(d, footer = modelFooter(d), tabbed = false) {
     <div class="wt"><i class="muted" style="left:${Math.min(at(sure), at(m.total))}%;width:${Math.abs(at(m.total) - at(sure))}%"></i><s style="left:${at(sure)}%"></s></div>
     <div class="wv"><b>${signedLogit(sure)}</b><small>log-odds</small></div></div>`
       : '';
-  const total = `${doubt}<div class="wf total"><div class="wl"><b>Together</b><small>log-odds ${signedLogit(sure)}</small></div>
-    <div class="wt"><i class="gold" style="left:${Math.min(50, at(sure))}%;width:${Math.abs(at(sure) - 50)}%"></i></div>
+  // the home side wins a little more often than the rest of the model says: its learned edge goes on last
+  const edge = m.home_edge ?? 0;
+  const end = sure + edge;
+  const home =
+    Math.abs(edge) > 0.005
+      ? `<div class="wf"><div class="wl"><b>Home edge <em>${signedLogit(edge)}</em></b><small>learned</small></div>
+    <div class="wt"><i class="${edge > 0 ? 'home' : 'away'}" style="left:${Math.min(at(sure), at(end))}%;width:${Math.max(0.6, Math.abs(at(end) - at(sure)))}%"></i><s style="left:${at(end)}%"></s></div>
+    <div class="wv"><b>${signedLogit(end)}</b><small>log-odds</small></div></div>`
+      : '';
+  const total = `${doubt}${home}<div class="wf total"><div class="wl"><b>Together</b><small>log-odds ${signedLogit(end)}</small></div>
+    <div class="wt"><i class="gold" style="left:${Math.min(50, at(end))}%;width:${Math.abs(at(end) - 50)}%"></i></div>
     <div class="wv"><b class="gold">${pct(fav === 'home' ? m.p_home : 1 - m.p_home)}</b><small>${esc(pal(c, fav))}</small></div></div>`;
   const sum = `${m.summary ? `<p class="csum">${esc(m.summary)}</p>` : ''}${rows}${total}
     ${m.rescored ? '<div class="small">Re-run on the fighters it saw with its settings: the call didn’t keep its factors.</div>' : ''}`;

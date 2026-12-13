@@ -1238,6 +1238,46 @@ fn long_names_fit() {
     }
 }
 
+/// A call made after the learner found a home edge: How Augur called it adds it as a step of its own, after the
+/// factors, and the total takes it in.
+#[test]
+fn a_home_edge_shows_in_the_breakdown() {
+    if !have_chrome() {
+        return;
+    }
+    let mut data = fixture_data();
+    let model = data.pointer_mut("/call_detail/model").expect("a call with its factors in the fixture");
+    let total = model["total"].as_f64().unwrap();
+    model["home_edge"] = json!(0.15);
+    model["p_home"] = json!(1.0 / (1.0 + (-(total + 0.15)).exp()));
+    let port = serve("index.html", &data, MAIN_DRIVER);
+    let r = render_at(port, "main", None, (1280, 720));
+    assert_eq!(r["errors"], json!([]), "script errors: {}", r["errors"]);
+    let call = r["call"].as_str().unwrap().to_lowercase();
+    assert!(call.contains("home edge +0.15"), "{call}");
+    assert!(call.contains(&format!("log-odds {}", signed_logit(total + 0.15))), "the total takes it in: {call}");
+    if let Some(folder) = std::env::var_os("AUGUR_UI_SHOTS").map(PathBuf::from) {
+        let folder = folder.join("homeedge");
+        std::fs::create_dir_all(&folder).unwrap();
+        render(port, "call", Some((&folder, "call")));
+    }
+}
+
+/// A log-odds number as the breakdown writes it: a sign (− for minus), two places.
+fn signed_logit(x: f64) -> String {
+    format!(
+        "{}{:.2}",
+        if x > 0.0 {
+            "+"
+        } else if x < 0.0 {
+            "−"
+        } else {
+            ""
+        },
+        x.abs()
+    )
+}
+
 /// A call whose auto bet had a time call: the breakdown says so under the K.O., with the kind of bet it was on.
 #[test]
 fn a_time_call_shows_in_the_breakdown() {
@@ -1506,6 +1546,7 @@ fn every_tab_renders_headless() {
     let doubt = r["callDoubt"].as_str().unwrap().to_lowercase();
     assert!(doubt.contains("less sure ÷1.60") && doubt.contains("unlisted moves"), "a call made less sure says so in its sum: {doubt}");
     assert!(!call.contains("less sure"), "and one that wasn't doesn't: {call}");
+    assert!(!call.contains("home edge"), "and none shows without one: {call}");
     let auto = &r["callAuto"];
     let text_of = |v: &Value| v["text"].as_str().unwrap().to_lowercase();
     let timed = &r["callTime"];

@@ -135,6 +135,8 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("auto_bets", "time_outcome", "TEXT"),
     ("auto_bets", "time_extra", "INTEGER"),
     ("auto_bets", "time_check", "TEXT"),
+    // 1 once a time call's payout has had its line in Augur's log: scoring it again (a new rule) doesn't repeat it
+    ("auto_bets", "time_logged", "INTEGER"),
 ];
 
 /// The time-call scoring's version: a store scored by an older one is scored again.

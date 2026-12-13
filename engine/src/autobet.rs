@@ -364,7 +364,8 @@ pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
         "SELECT a.id, a.side, a.amount, a.reply, a.time_command, a.time_line, d.winner, d.ko, a.home_pal, a.away_pal,
                 (SELECT b.result FROM bets b WHERE b.duel_id = p.duel_id AND b.backed = a.side AND b.result IS NOT NULL
                  ORDER BY b.seq LIMIT 1),
-                a.time_note, a.claimed_at, CASE a.side WHEN 'home' THEN a.home_owner ELSE a.away_owner END
+                a.time_note, a.claimed_at, CASE a.side WHEN 'home' THEN a.home_owner ELSE a.away_owner END,
+                COALESCE(a.time_logged, 0)
          FROM auto_bets a JOIN predictions p ON p.id = a.prediction_id JOIN duels d ON d.id = p.duel_id
          WHERE a.time_status IN ('confirmed', 'sent', 'unconfirmed') AND a.time_outcome IS NULL AND d.winner IS NOT NULL
            AND d.ko IS NOT NULL",
@@ -385,12 +386,21 @@ pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
                 note: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
                 claimed_at: r.get::<_, i64>(12)?.max(0) as u64,
                 owner: r.get(13)?,
+                logged: r.get::<_, i64>(14)? != 0,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut notes = vec![];
     for t in rows {
-        let TimeRow { id, side, amount, reply, command, line, winner, ko, fight, result, note, claimed_at, owner } = t;
+        let TimeRow { id, side, amount, reply, command, line, winner, ko, fight, result, note, claimed_at, owner, logged } = t;
+        // a line for the log, once per bet: a store scored again under a newer rule logged the same payouts again
+        let mut note_once = |line: String| -> Result<()> {
+            if !logged {
+                notes.push(line);
+                conn.execute("UPDATE auto_bets SET time_logged = 1 WHERE id = ?1", [id])?;
+            }
+            Ok(())
+        };
         let save = |outcome: &str, extra: i64, check: &str| {
             conn.execute(
                 "UPDATE auto_bets SET time_outcome = ?2, time_extra = ?3, time_check = ?4 WHERE id = ?1",
@@ -425,10 +435,10 @@ pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
         let shared = reply.to_lowercase().contains("pool share");
         let paid = result - fixed;
         let (extra, check) = if paid < rule - 2 {
-            notes.push(format!(
+            note_once(format!(
                 "time call on {fight}: {outcome}, paid {paid:+} over the fixed rate where the rule says {rule:+}{} ({result:+} on {amount} at {rate}x)",
                 if shared { " even with its pool share" } else { "" }
-            ));
+            ))?;
             // with a pool share in it, what's over the fixed rate is mostly the share: the call added no more than a
             // loss shown, and nothing that shows
             (
@@ -437,7 +447,7 @@ pub fn score_time_calls(conn: &Connection) -> Result<Vec<String>> {
             )
         } else if (paid - rule).abs() <= 2 {
             if outcome == "level" {
-                notes.push(format!("time call on {fight}: a K.O. on the line ({ko}, {line}s) paid {paid:+} over the fixed rate"));
+                note_once(format!("time call on {fight}: a K.O. on the line ({ko}, {line}s) paid {paid:+} over the fixed rate"))?;
             }
             (paid, "paid as the rule says".to_string())
         } else if shared {
@@ -509,6 +519,8 @@ struct TimeRow {
     claimed_at: u64,
     /// whose pal the bet was on
     owner: String,
+    /// its payout already had a line in Augur's log
+    logged: bool,
 }
 
 /// The fixed rate in the bot's reply to a bet: "if it wins you get 6250 (1.25x)".
@@ -1359,6 +1371,10 @@ mod tests {
         assert!(for_call(&conn, 7).unwrap().unwrap().time_check.unwrap().contains("the reply didn't show"));
         assert!(for_call(&conn, 8).unwrap().unwrap().time_check.unwrap().contains("doesn't look paid"));
         assert_eq!(score_time_calls(&conn).unwrap(), Vec::<String>::new(), "each is scored once");
+        // scored again under a newer rule (as the store's migration does): the same scores, but no repeat in the log
+        conn.execute("UPDATE auto_bets SET time_outcome = NULL, time_extra = NULL, time_check = NULL", []).unwrap();
+        assert_eq!(score_time_calls(&conn).unwrap(), Vec::<String>::new(), "each payout is logged once");
+        assert_eq!(for_call(&conn, 2).unwrap().unwrap().time_outcome.as_deref(), Some("wrong"));
         assert_eq!(fixed_rate("you get 5650 (1.13x) [own-pal rate 1.13x not 1.25x]"), Some(1.13));
     }
 

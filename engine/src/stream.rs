@@ -480,6 +480,7 @@ fn number(lum: &[f64], w: usize, x0: usize, x1: usize, (top, bottom): (usize, us
             _ => {}
         }
     }
+    let mut runs = unhook_commas(runs, &on);
     if from_right {
         runs.reverse();
     }
@@ -548,6 +549,42 @@ fn number(lum: &[f64], w: usize, x0: usize, x1: usize, (top, bottom): (usize, us
         return None;
     }
     digits.parse().ok()
+}
+
+/// A comma can run into the digit before it ("4,790" in a soft frame): the pair comes out as one run that starts
+/// with the digits but reaches below them, and was taken for the end of the number (4,759 read as 759, 4,393 as 4,
+/// six times in 1-12 Dec). Such a run is split into its digit (the columns lit in the top three quarters of the
+/// digits' height, down to their baseline: a comma sits lower) and the comma beside it.
+fn unhook_commas(runs: Vec<(usize, usize, usize, usize)>, on: &dyn Fn(usize, usize) -> bool) -> Vec<(usize, usize, usize, usize)> {
+    let mut bottoms: Vec<usize> = runs.iter().filter(|r| r.3 - r.2 + 1 >= MIN_DIGIT_H).map(|r| r.3).collect();
+    if bottoms.len() < 2 {
+        return runs;
+    }
+    bottoms.sort_unstable();
+    let base = bottoms[bottoms.len() / 2];
+    let mut out = Vec::with_capacity(runs.len() + 1);
+    for (a, b, t, btm) in runs {
+        let h = (base + 1).saturating_sub(t);
+        if h < MIN_DIGIT_H || btm <= base + DIGIT_ALIGN.max(h / 12) {
+            out.push((a, b, t, btm));
+            continue;
+        }
+        let upper = t..=base - h / 4;
+        let digit: Vec<usize> = (a..b).filter(|&c| upper.clone().any(|r| on(r, c))).collect();
+        let (Some(&l), Some(&r)) = (digit.first(), digit.last()) else {
+            out.push((a, b, t, btm));
+            continue;
+        };
+        // the rest, on whichever side of the digit it is
+        let rest = |cols: std::ops::Range<usize>| {
+            let rows: Vec<usize> = (t..=btm).filter(|&y| cols.clone().any(|c| on(y, c))).collect();
+            rows.first().zip(rows.last()).map(|(&top, &bottom)| (cols.start, cols.end, top, bottom))
+        };
+        out.extend(rest(a..l));
+        out.push((l, r + 1, t, base));
+        out.extend(rest(r + 1..b));
+    }
+    out
 }
 
 /// Otsu's threshold over 64 bins: the split between the panel's dark background and its lit digits.
@@ -676,7 +713,8 @@ mod tests {
     /// A saved panel (a PNG crop of `PANEL` from a frame of the stream: numbers and labels only, no names or art).
     /// One file per overlay version: `nov25-*` the first (cut lower and shorter at the time, padded out with black),
     /// `nov26-*` its redesign of 26 November 2026 (`-2` and `-3` padded too), `nov27-*` the one from 27 November, and
-    /// `nov27b-*` its change later that day (no POWER row, pale labels, the gaps as plain text, a see-through panel).
+    /// `nov27b-*` its change later that day (no POWER row, pale labels, the gaps as plain text, a see-through panel), and
+    /// `nov28-*` / `dec*-*` that overlay in frames whose comma ran into the 4 before it.
     fn crop(name: &str) -> Crop {
         let path = format!("{}/tests/frames/{name}", env!("CARGO_MANIFEST_DIR"));
         let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
@@ -719,6 +757,22 @@ mod tests {
         }
     }
 
+    /// A comma that ran into the 4 before it: once missed the leading 4 (4,759 read as 759) or, as the first digit
+    /// read, the whole number after it (4,393 read as 4). These are the stored frames of those reads (960×540,
+    /// scaled up to 1080p as the app does any smaller frame), each against the site's stats.
+    #[test]
+    fn a_comma_touching_its_digit_still_reads() {
+        for (name, home, away) in [
+            ("nov28-4393.png", [4128, 432, 606], [4393, 423, 595]),
+            ("dec1-4759.png", [4759, 713, 755], [5530, 615, 759]),
+            ("dec3-4203.png", [4203, 522, 712], [5987, 810, 793]),
+            ("dec4-4807.png", [4807, 578, 640], [5179, 563, 435]),
+            ("dec11-4500.png", [4500, 469, 606], [4763, 561, 593]),
+        ] {
+            let p = read(&crop(name)).unwrap_or_else(|| panic!("{name}: the panel is up"));
+            assert_eq!((p.home, p.away), (some(home), some(away)), "{name}");
+        }
+    }
     #[test]
     fn reads_a_720p_frame_scaled_up() {
         let p = read(&crop("nov25-465-720p.png")).unwrap();

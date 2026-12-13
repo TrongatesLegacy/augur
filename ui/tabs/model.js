@@ -20,6 +20,7 @@ export const KNOBS = {
   COOLDOWN_EXP: ['Cooldown passives', 0, 1, (v) => `^${v}`],
   HIT_WEIGHT: ['Real hit size', 0, 1, (v) => `^${v}`],
   PAL_RANK_WEIGHT: ['Pal rank', 0, 0.5, (v) => `×${v}`],
+  HOME_EDGE: ['Home edge', -0.5, 0.5, (v) => `${v > 0 ? '+' : ''}${v}`],
 };
 
 // a setting's value: Records on real calls follows Species records until it's learned or set
@@ -29,6 +30,7 @@ export const knobValue = (s, key) => s[key] ?? (key === 'SPECIES_LIVE' ? s.SPECI
 const GRADUAL = {
   SPECIES_LIVE: 'Starts at Species records (learned on past duels, which have base stats only)',
   HIT_WEIGHT: 'Starts at 0 (past duels, which have base stats only, saw no gain from it)',
+  HOME_EDGE: 'Starts at 0 (no lean to either side; past duels are scored without it)',
 };
 
 // what the learner last did with a setting, as one line under its name (cut short if need be; the hover has it all)

@@ -1171,8 +1171,8 @@ td.goar { width: 18px; padding-left: 0; color: var(--t3); font-size: 16px; text-
 .cgrid .stackc { gap: 10px; }
 .cgrid .r5 { margin: 2px 0; }
 .cgrid .hhr { padding: 1px 0; }
-/* Model: the settings list a little tighter */
-.set { padding: 4px 0; }
+/* Model: the settings list a little tighter (eleven of them fit at 1280x720) */
+.set { padding: 3px 0; }
 .lrnhow { margin-top: 6px; color: var(--t2); }
 /* a title in progress: name and blurb across the card, its count beside the bar under them (room for big numbers) */
 .tc.prog .tcb { grid-column: 2 / -1; }

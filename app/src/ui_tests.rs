@@ -2009,6 +2009,47 @@ fn tray_popover_says_when_the_feed_cant_be_read() {
     assert!(t.contains("can’t read palduels") && !t.contains("can’t reach"), "{t}");
 }
 
+/// You › Pals after keeping a new roll while the site's box still shows the old one: the card shows the kept IVs
+/// (Swee's real roll: 28/92/95) and says the site is catching up; opening a pal never moves the cards.
+const KEEP_DRIVER: &str = r#"
+DATA.reroll_open = DATA.reroll_after;
+DATA.reroll_send = DATA.reroll_kept;
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 60 && !window.augur; i++) await sleep(100);
+  window.augur.state.youView = 'pals';
+  await window.augur.show('you');
+  await sleep(400);
+  const names = () => [...document.querySelectorAll('.bxp.own')].map((c) => c.querySelector('b')?.textContent || c.innerText.split('\n')[0]);
+  const out = { before: names() };
+  const swee = () => [...document.querySelectorAll('.bxp.own')].find((c) => c.innerText.includes('Swee'));
+  swee()?.click();
+  await sleep(400);
+  out.opened = names();
+  [...document.querySelectorAll('.mrr [data-form]')].find((b) => /keep new/i.test(b.textContent))?.click();
+  await sleep(400);
+  out.after = names();
+  out.swee = swee()?.innerText || '';
+  out.errors = window.__errors;
+  document.getElementById('report').textContent = JSON.stringify(out);
+})();
+"#;
+
+#[test]
+fn a_kept_roll_shows_before_the_site_catches_up() {
+    if !have_chrome() {
+        return;
+    }
+    let shots = std::env::var_os("AUGUR_UI_SHOTS").map(PathBuf::from);
+    let r = render(serve("index.html", &fixture_data(), KEEP_DRIVER), "keep", shots.as_deref().map(|f| (f, "mypalskeep")));
+    assert_eq!(r["errors"], json!([]), "script errors: {}", r["errors"]);
+    assert!(r["before"].as_array().is_some_and(|b| b.len() > 2), "{r}");
+    assert_eq!(r["before"], r["opened"], "opening a pal leaves the cards where they were");
+    assert_eq!(r["before"], r["after"], "and so does keeping a roll");
+    let swee = r["swee"].as_str().unwrap().to_lowercase();
+    assert!(swee.contains("catching up") && swee.contains("28") && swee.contains("92") && swee.contains("95"), "{swee}");
+}
+
 /// Armed but unable to bet: the popover says why, with Fix; and with an auto bet already in on the fight, Copy bet
 /// stays but dims beside its status.
 const TRAY_AUTO_DRIVER: &str = r#"

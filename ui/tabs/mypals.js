@@ -20,6 +20,18 @@ const pts = (x) => `${(x * 100).toFixed(1)}%`;
 
 let view = null; // the box as last shown
 let sheet = null; // the selected pal's reroll panel
+// the order the cards had when the page opened: opening a pal reads its panel fresh (a new price, new advice) and the
+// prices arrive one by one, and re-sorting on each moved cards under the pointer. A pal not seen before goes last.
+let order = [];
+// a new roll just kept, until the site's box shows it ({ id, ivs: [HP, ATK, DEF], at }): the site can take a while
+// to catch up (or show the old roll once more), so the card shows the kept IVs meanwhile
+let pending = null;
+let recheck = null;
+const IVS = ['HP', 'ATK', 'DEF'];
+// how long the kept IVs stand in before Augur says the site never showed them, and how often it looks meanwhile
+const PENDING_FOR = 5 * 60_000;
+const RECHECK_EVERY = 20_000;
+const palKey = (p) => p.id ?? p.pal;
 
 // One pal, one answer: the selected pal's panel is read fresh (its price, the rolls the site has just shown), so its
 // tag and price go into the box too, and the card on the left says what the panel on the right says
@@ -30,6 +42,53 @@ function fold() {
 let selected = null;
 let confirming = false;
 let poll = null;
+
+// the box in the order it opened in
+function ordered(pals) {
+  const at = new Map(order.map((k, i) => [k, i]));
+  const known = pals.filter((p) => at.has(palKey(p))).sort((a, b) => at.get(palKey(a)) - at.get(palKey(b)));
+  const fresh = pals.filter((p) => !at.has(palKey(p))).sort(byWorth);
+  order = [...known, ...fresh].map(palKey);
+  return [...known, ...fresh];
+}
+
+// which of a panel's rolls is the one you have, and which the new one
+function rollSides(panel) {
+  const old = panel.rolls.findIndex(([l]) => /now|old|current|before/i.test(l));
+  const o = old >= 0 ? old : 0;
+  return { o, n: o === panel.rolls.length - 1 ? 0 : panel.rolls.length - 1 };
+}
+
+// a box read from the site, with a kept roll the site doesn't show yet laid over it
+function setView(app, v) {
+  view = v;
+  if (!pending || !view) return;
+  const p = view.pals.find((x) => x.id === pending.id);
+  if (!p) return (pending = null);
+  const same = IVS.every((k, i) => !Number.isFinite(pending.ivs[i]) || Math.abs((p.stats?.[k]?.[1] ?? NaN) - pending.ivs[i]) < 0.5);
+  if (same) return (pending = null), clearTimeout(recheck);
+  if (Date.now() - pending.at > PENDING_FOR) {
+    app.flash(`PalDuels still shows ${p.pal}'s old IVs: the new roll may not have been kept. Open it to check.`);
+    return (pending = null);
+  }
+  const stats = Object.fromEntries(Object.entries(p.stats || {}).map(([k, s]) => {
+    const i = IVS.indexOf(k);
+    return [k, i >= 0 && Number.isFinite(pending.ivs[i]) ? [s[0], pending.ivs[i]] : s];
+  }));
+  view = { ...view, pals: view.pals.map((x) => (x.id === pending.id ? { ...x, stats, pending: true } : x)) };
+}
+
+// while a kept roll waits for the site, read the box again now and then until it shows it (or it's given up on)
+function recheckSoon(app) {
+  clearTimeout(recheck);
+  if (!pending) return;
+  recheck = setTimeout(async () => {
+    if (!pending || app.state.tab !== 'you' || app.state.youView !== 'pals') return;
+    const v = await invoke('own_box', { prices: false, refresh: true }).catch(() => null);
+    if (v) setView(app, v), fold(), draw(app);
+    recheckSoon(app);
+  }, RECHECK_EVERY);
+}
 
 // a card's foot, on one line: its win chance now → after a reroll, then the tag with the price
 function cardFoot(p) {
@@ -44,7 +103,7 @@ function cardFoot(p) {
 function card(p) {
   const on = p.id && p.id === selected;
   return boxCard(p, {
-    extra: cardFoot(p),
+    extra: (p.pending ? '<div class="bxpend"><span class="spin" aria-hidden="true"></span>New IVs kept · PalDuels is catching up</div>' : '') + cardFoot(p),
     cls: `own ${on ? 'on' : ''}`,
     passives: false,
     attrs: p.id ? `data-pal="${esc(p.id)}" tabindex="0" role="button" aria-pressed="${on}"` : '',
@@ -109,9 +168,7 @@ function rerollPanel(s) {
   } else if (panel.rolls.length >= 2) {
     // after a roll: the two side by side, Augur's pick marked, and the site's choices
     const keep = s.recommend === 'keep';
-    const old = panel.rolls.findIndex(([l]) => /now|old|current|before/i.test(l));
-    const o = old >= 0 ? old : 0;
-    const n = o === panel.rolls.length - 1 ? 0 : panel.rolls.length - 1;
+    const { o, n } = rollSides(panel);
     const side = (i, pick) =>
       `<div class="mrr-roll ${pick ? 'pick' : ''}"><span class="label">${esc(panel.rolls[i][0] || (i === o ? 'Your IVs now' : 'The new roll'))}</span>${dice(panel.rolls[i][1])}
         <div class="mrr-win"><b>${s.wins[i] != null ? pts(s.wins[i]) : '—'}</b><small>win chance</small></div>${pick ? '<span class="tag keep">Augur’s pick</span>' : ''}</div>`;
@@ -144,8 +201,8 @@ function rerollPanel(s) {
 
 function draw(app) {
   const v = view;
-  const pals = [...v.pals].sort(byWorth);
-  const left = `<div class="panel col"><div class="ph"><h3>Your pals</h3><span>win chance now → after a reroll · best value first${v.priced ? '' : ' · reading prices…'}</span></div>
+  const pals = ordered(v.pals);
+  const left = `<div class="panel col"><div class="ph"><h3>Your pals</h3><span>win chance now → after a reroll · best value first when opened${v.priced ? '' : ' · reading prices…'}</span></div>
     ${v.error ? `<div class="small bad">Couldn't read your box: ${esc(v.error)}</div>` : ''}
     ${pals.length ? boxGrid(pals.map(card), Math.min(3, boxCols(pals.length)), 'own') : empty('box', 'No pals in your box', 'Hatch one on the stream and it shows here.')}</div>`;
   const right = sheet && sheet.id === selected ? rerollPanel(sheet) : overview(v);
@@ -187,7 +244,7 @@ function keepPolling(app) {
       // next price are the new ones
       const settled = (((was.busy || was.wait) && !(now.busy || now.wait)) || (was.sync && !now.sync)) && now.rolls.length < 2;
       if (settled) {
-        view = await invoke('own_box', { prices: false, refresh: true });
+        setView(app, await invoke('own_box', { prices: false, refresh: true }));
         sheet = await invoke('reroll_open', { id });
       }
       fold();
@@ -201,10 +258,16 @@ function keepPolling(app) {
 
 async function send(app, form, price) {
   const id = sheet.id;
+  const panel = sheet.panel;
+  const op = panel.forms[form]?.fields.find(([k]) => k === 'op')?.[1];
+  // keeping the new roll: its IVs are known now, whatever the site's box says for the next while
+  if (op === 'keep' && panel.rolls.length >= 2) pending = { id, ivs: panel.rolls[rollSides(panel).n][1].map((x) => (x == null ? NaN : x)), at: Date.now() };
+  else if (pending?.id === id) pending = null;
   app.main.querySelectorAll('.mrr button').forEach((b) => (b.disabled = true));
   try {
     sheet = await invoke('reroll_send', { id, form, price: price ?? null });
   } catch (e) {
+    if (pending?.id === id) pending = null;
     app.flash(e);
     try {
       sheet = await invoke('reroll_open', { id });
@@ -215,10 +278,11 @@ async function send(app, form, price) {
   confirming = false;
   // anything sent may have changed the box (a roll spends credits and doubles the price, even one that went wrong
   // partway), so read it again from the site, not the copy cached before the roll: the cards then show what it has now
-  view = (await invoke('own_box', { prices: false, refresh: true }).catch(() => null)) || view;
+  setView(app, (await invoke('own_box', { prices: false, refresh: true }).catch(() => null)) || view);
   fold();
   draw(app);
   keepPolling(app);
+  recheckSoon(app);
 }
 
 function wire(app) {
@@ -240,7 +304,7 @@ export async function render(app, top, wireTop = () => {}) {
   main.innerHTML = top + `<div class="mpg grow"><div class="panel col grow">${empty('box', 'Reading your box…')}</div></div>`;
   wireTop();
   try {
-    view = await invoke('own_box', { prices: false });
+    setView(app, await invoke('own_box', { prices: false }));
   } catch (e) {
     main.querySelector('.mpg').innerHTML = `<div class="panel col">${empty('box', 'Couldn’t read your box', esc(e))}</div>`;
     return;
@@ -250,10 +314,19 @@ export async function render(app, top, wireTop = () => {}) {
     main.querySelector('.mpg').innerHTML = `<div class="panel col">${empty('box', 'Sign in to see your pals', 'Settings › Account. Augur reads your box, and rerolls only when you click Roll and confirm.')}</div>`;
     return;
   }
+  // opening the page sorts the box afresh; from then on the cards stay put
+  order = [...view.pals].sort(byWorth).map(palKey);
   draw(app);
+  recheckSoon(app);
   if (!view.priced) {
     // each pal's real price, read one at a time; the advice then goes by it
     const priced = await invoke('own_box', { prices: true }).catch(() => null);
-    if (priced && app.state.tab === 'you' && app.state.youView === 'pals') (view = priced), draw(app);
+    if (priced && app.state.tab === 'you' && app.state.youView === 'pals') {
+      setView(app, priced);
+      // the real prices change the order: sort once more, unless a pal's open (its card would move under the pointer)
+      if (!selected) order = [...view.pals].sort(byWorth).map(palKey);
+      fold();
+      draw(app);
+    }
   }
 }

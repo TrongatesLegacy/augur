@@ -1,7 +1,7 @@
 // History › one call's breakdown: the two pals and the result, how the duel went (each side's HP over the fight,
 // from its tape, and the damage by move), and how the model came to its call (the three factors added up on the
 // log-odds scale, the tale of the tape and the settings it used). Opened from a row in Augur's calls or Your bets.
-import { AUTO_STATUS, breakdown, timeBits, timeCall, viaChip } from '../lib/auto.js';
+import { AUTO_STATUS, breakdown, breakdownCard, timeBits, timeCall, viaChip, wireBreakdown } from '../lib/auto.js';
 import { invoke } from '../lib/bridge.js';
 import { esc, fmt, pct, signed } from '../lib/format.js';
 import { streamChip, wireShots } from '../lib/shots.js';
@@ -90,7 +90,7 @@ function ledger(d) {
   const made = (n, est, split) =>
     n == null
       ? ''
-      : `<em class="${n > 0 ? 'ok' : n < 0 ? 'bad' : 'muted'}${split ? ' split' : ''}"${split ? ` title="${esc(split)}"` : ''}>${signed(n)}${est ? '<small title="Estimated at your usual payout"> est.</small>' : ''}</em>`;
+      : `<em class="${n > 0 ? 'ok' : n < 0 ? 'bad' : 'muted'}${split ? ' split' : ''}"${split ? ' tabindex="0"' : ''}>${signed(n)}${est ? '<small title="Estimated at your usual payout"> est.</small>' : ''}${split ? breakdownCard(split) : ''}</em>`;
   // yours as the chat command, like Augur's (the amount and the pal are on hover)
   const cmd = (side, n) => `${side === 'home' ? '!h' : '!a'} ${n}`;
   // the time call after auto bet's bet sits with the K.O. it was called on: the command and line, how it went and what
@@ -191,6 +191,7 @@ export async function render(app, back) {
   });
   wireWorm(main);
   wireShots(main);
+  wireBreakdown(main);
   const b = document.getElementById('back');
   b.onclick = back;
   b.focus({ preventScroll: true });

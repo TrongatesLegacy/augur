@@ -70,12 +70,49 @@ export function breakdown(a, result) {
   const fixed = Math.round(a.amount * (rate - 1));
   const timed = a.time_command && a.time_outcome && a.time_outcome !== 'bet lost';
   const time = timed ? a.time_extra || 0 : 0;
-  const parts = [`Fixed rate ${signed(fixed)} (${rate}x)`];
-  if (timed) parts.push(`time call ${signed(time)}${/^stated/.test(a.time_check || '') ? ', as the site said' : ', by the rule'}`);
+  const parts = [{ key: 'fixed', label: 'Fixed rate', how: `${fmt(a.amount)} at ${rate}x`, n: fixed }];
+  if (timed) parts.push({ key: 'time', label: 'Time call', how: `${a.time_command} · ${/^stated/.test(a.time_check || '') ? 'as the site said' : 'by the rule'}`, n: time });
   // a time call that went in but isn't scored yet (no K.O. time): what's left is its share and the pool's together
   const unscored = a.time_command && !a.time_outcome && ['confirmed', 'sent', 'unconfirmed'].includes(a.time_status);
-  parts.push(`${unscored ? 'time call and pool share' : 'pool share'} ${signed(result - fixed - time)}${unscored ? ' (the time call isn’t scored yet)' : ''}`);
-  return parts.join(' · ');
+  parts.push({ key: 'pool', label: unscored ? 'Time call and pool share' : 'Pool share', how: unscored ? 'the time call isn’t scored yet' : 'what’s left', n: result - fixed - time });
+  return { total: result, parts };
+}
+
+// the breakdown as a card that opens on hover or focus under the result: a bar of what made the profit, then a row
+// each, then the total
+export function breakdownCard(b) {
+  const gains = b.parts.filter((x) => x.n > 0);
+  const sum = gains.reduce((t, x) => t + x.n, 0) || 1;
+  const bar = gains.map((x) => `<i class="bk-${x.key}" style="width:${((x.n / sum) * 100).toFixed(1)}%"></i>`).join('');
+  const row = (x) =>
+    `<span class="bkr"><i class="bksw bk-${x.key}"></i><span>${esc(x.label)}<small>${esc(x.how)}</small></span><b class="${x.n < 0 ? 'bad' : ''}">${signed(x.n)}</b></span>`;
+  return `<span class="bkd" role="tooltip"><span class="bkh">How ${signed(b.total)} was made</span><span class="bkbar">${bar}</span>${b.parts.map(row).join('')}<span class="bkr bkt"><span>Profit</span><b>${signed(b.total)}</b></span></span>`;
+}
+
+// the card sits in fixed position under its result, kept inside the window: the duel's stage clips anything that
+// hangs out of it
+export function wireBreakdown(root) {
+  root.querySelectorAll('.split').forEach((el) => {
+    const card = el.querySelector('.bkd');
+    if (!card) return;
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      const w = card.offsetWidth;
+      const left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+      const below = r.bottom + 8 + card.offsetHeight < innerHeight;
+      card.style.left = `${left}px`;
+      card.style.top = `${below ? r.bottom + 8 : r.top - 8 - card.offsetHeight}px`;
+    };
+    el.addEventListener('mouseenter', place);
+    el.addEventListener('focus', place);
+    // a click keeps it open until the next click anywhere
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      place();
+      el.classList.toggle('open');
+      if (el.classList.contains('open')) addEventListener('click', () => el.classList.remove('open'), { once: true });
+    });
+  });
 }
 
 // one line of auto betting's record: what it did on a fight, and why

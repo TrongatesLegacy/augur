@@ -680,7 +680,7 @@ const MAIN_DRIVER: &str = r#"
       } else window.augur.state.live = DATA.live;
       window.augur.state.settingsPage = ['staking', 'sync', 'updates', 'autobet', 'timecall'].includes(tab) ? tab : tab === 'ownmodel' ? 'model' : tab === 'changelog' ? 'updates' : 'general';
       // "welcome" is the fresh install's overlay, over Live
-      await window.augur.show(['bets', 'call', 'betsauto'].includes(tab) ? 'history' : ['staking', 'sync', 'changelog', 'updates', 'ownmodel', 'autobet', 'timecall'].includes(tab) ? 'settings' : ['welcome', 'offair', 'liveedge', 'liveauto', 'livefight', 'liveframe'].includes(tab) ? 'live' : ['titles', 'titlesone'].includes(tab) || tab.startsWith('mypals') ? 'you' : tab === 'playersfew' ? 'players' : tab);
+      await window.augur.show(['bets', 'call', 'callsplit', 'betsauto'].includes(tab) ? 'history' : ['staking', 'sync', 'changelog', 'updates', 'ownmodel', 'autobet', 'timecall'].includes(tab) ? 'settings' : ['welcome', 'offair', 'liveedge', 'liveauto', 'livefight', 'liveframe'].includes(tab) ? 'live' : ['titles', 'titlesone'].includes(tab) || tab.startsWith('mypals') ? 'you' : tab === 'playersfew' ? 'players' : tab);
       await sleep(300);
       // the stream's frame on Live: the headline's "stream ✓" and the stream line's chip each show it on hover (the
       // line's to the left of the column, clear of the player and chat drawn over the page), and a redraw keeps it up
@@ -802,6 +802,12 @@ const MAIN_DRIVER: &str = r#"
           meetings: document.querySelectorAll('.hh .hhr').length,
           won: document.querySelectorAll('.hh .hhr .hp.w').length,
         };
+      }
+      if (tab === 'callsplit') {
+        document.querySelector('#main tr[data-call]')?.click();
+        await sleep(400);
+        document.querySelector('.ledger em.split')?.click();
+        await sleep(200);
       }
       if (tab === 'call') {
         document.querySelector('#main tr[data-call]')?.click();
@@ -960,7 +966,7 @@ const MAIN_DRIVER: &str = r#"
           await sleep(200);
           document.querySelector('#main tr[data-call]')?.click();
           await sleep(300);
-          return { text: document.querySelector('.ledger')?.innerText || '', cols: document.querySelectorAll('.ledger .lc').length, spills: spills(), split: document.querySelector('.ledger em.split')?.title || '' };
+          return { text: document.querySelector('.ledger')?.innerText || '', cols: document.querySelectorAll('.ledger .lc').length, spills: spills(), split: document.querySelector('.ledger em.split .bkd')?.textContent || '' };
         };
         const reply = '1100 on AWAY - if it wins you get 1320 (1.2x), it was placed before the bell';
         out.callAuto = await ledger({ ...full, bet: { ...full.bet, via: { via: 'auto', status: 'confirmed' } }, auto_bet: { status: 'confirmed', command: full.bet.augur_command, reply } });
@@ -1327,6 +1333,8 @@ fn a_time_call_shows_in_the_breakdown() {
         let folder = folder.join("timecall");
         std::fs::create_dir_all(&folder).unwrap();
         render(port, "call", Some((&folder, "call")));
+        // the result's breakdown card, open
+        render(port, "callsplit", Some((&folder, "callsplit")));
     }
 }
 
@@ -1583,13 +1591,15 @@ fn every_tab_renders_headless() {
     );
     assert_eq!(
         r["callSplit"]["split"],
-        json!("Fixed rate +1,250 (1.25x) · time call −601, as the site said · pool share +2,050"),
+        json!(
+            "How +2,699 was madeFixed rate5,000 at 1.25x+1,250Time call!t u · as the site said−601Pool sharewhat’s left+2,050Profit+2,699"
+        ),
         "a won auto bet's result shows what it was made of: {}",
         r["callSplit"]
     );
     assert_eq!(
         r["callSplitPending"]["split"],
-        json!("Fixed rate +1,250 (1.25x) · time call and pool share +1,495 (the time call isn’t scored yet)"),
+        json!("How +2,745 was madeFixed rate5,000 at 1.25x+1,250Time call and pool sharethe time call isn’t scored yet+1,495Profit+2,745"),
         "an unscored time call isn't counted as pool share: {}",
         r["callSplitPending"]
     );

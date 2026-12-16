@@ -7,7 +7,7 @@ import { ago, esc, fmt, pct } from '../lib/format.js';
 import { changesSince, notesList, parseChangelog, versionsList } from '../lib/notes.js';
 import { SHORT, VOICES } from '../lib/pal.js';
 import { empty, icon } from '../lib/viz.js';
-import { KNOBS, knobValue } from './model.js';
+import { KNOBS, knobNum, knobValue } from './model.js';
 
 const PAGES = [
   ['general', 'General'],
@@ -132,7 +132,7 @@ function modelPage(s) {
   const inputs = (keys) =>
     keys.map((k) => {
       const [label, lo, hi] = KNOBS[k];
-      return row(label, `${lo} to ${hi}`, `<input type="number" step="0.05" min="${lo}" max="${hi}" data-m="${k}" value="${knobValue(s.model, k)}" style="width:90px">`);
+      return row(label, `${lo} to ${hi}`, `<input type="number" step="0.05" min="${lo}" max="${hi}" data-m="${k}" value="${knobNum(knobValue(s.model, k))}" style="width:90px">`);
     }).join('');
   const keys = Object.keys(KNOBS);
   return `<div class="sg">

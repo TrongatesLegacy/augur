@@ -149,10 +149,15 @@ const GRADUAL_HOLD: f64 = 2.0 * GRADUAL_STEP;
 fn gradual_from(key: &str, calls: &[CallRecord], s: &Settings, last: &Settings) -> f64 {
     let target = gradual(key, calls, s);
     match last.get(key) {
-        Some(was) if (target - was).abs() < GRADUAL_HOLD - 1e-9 => was,
-        // to two places, so the log reads 0.3 rather than 0.30000000000000004
-        _ => ((target / GRADUAL_STEP).round() * GRADUAL_STEP * 100.0).round() / 100.0,
+        // rounded too: a value saved before the rounding (0.30000000000000004 in Dec) would otherwise be held forever
+        Some(was) if (target - was).abs() < GRADUAL_HOLD - 1e-9 => two_places(was),
+        _ => two_places((target / GRADUAL_STEP).round() * GRADUAL_STEP),
     }
+}
+
+/// To two places, so the log and the Model tab read 0.3 rather than 0.30000000000000004.
+fn two_places(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
 }
 
 /// A gradual setting's target: the value that fits every call best, taken calls / (calls + GRADUAL_PRIOR) of the way
@@ -270,7 +275,8 @@ pub fn learn_on(past: &[PastDuel], calls: &[CallRecord], start: &Settings, last:
             };
             let status = if !ready(k) {
                 "waiting"
-            } else if value != was {
+            // a held value cleaned of float noise hasn't changed
+            } else if (value - was).abs() > 1e-9 {
                 "changed"
             } else {
                 "held"
@@ -547,7 +553,13 @@ mod tests {
         assert!((near - target).abs() > GRADUAL_STEP / 2.0 && (near - target).abs() < GRADUAL_HOLD);
         let last = start.with("HIT_WEIGHT", near);
         let l = learn_on(&[], &calls, &start, &last, 1);
-        assert_eq!(l.settings.hit_weight, near, "within two steps of the target: held");
+        assert!((l.settings.hit_weight - near).abs() < 1e-9, "within two steps of the target: held");
+        assert_eq!(l.knobs.iter().find(|k| k.key == "HIT_WEIGHT").unwrap().status, "held");
+        // held as it was, but without the float noise an older run saved (0.1 + 0.2 is 0.30000000000000004)
+        let noisy = start.with("HIT_WEIGHT", near + 1e-15);
+        let l = learn_on(&[], &calls, &start, &noisy, 1);
+        assert_eq!(l.settings.hit_weight, two_places(near));
+        assert!(!l.settings.hit_weight.to_string().contains("0000"), "{}", l.settings.hit_weight);
         assert_eq!(l.knobs.iter().find(|k| k.key == "HIT_WEIGHT").unwrap().status, "held");
         // last run far from it: it moves
         assert!(snapped >= GRADUAL_HOLD, "{snapped}");

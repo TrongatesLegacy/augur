@@ -627,6 +627,9 @@ body.pop { padding: 7px 9px 12px; box-sizing: border-box; }
 .bxp.own.on { border-color: rgba(255,207,107,.6); box-shadow: 0 0 0 1px rgba(255,207,107,.35), 0 10px 30px -14px rgba(255,207,107,.6); }
 .bxa { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
 .bxa .tag { white-space: nowrap; }
+/* a kept roll the site's box doesn't show yet */
+.bxpend { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--gold); }
+.bxpend .spin { width: 10px; height: 10px; flex: none; }
 .bxw { display: flex; align-items: baseline; gap: 5px; font-variant-numeric: tabular-nums; }
 .bxw b { font: 700 17px/1 var(--cond); color: var(--t2); } .bxw b.ok { color: var(--ok); }
 .bxw span { color: var(--t3); font-size: 12px; }

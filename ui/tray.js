@@ -9,7 +9,7 @@ import { SHORT, dial, face, pickVoice, tapeRows, voiceLine, whyLine } from './li
 import { betCommand, stakeLine } from './lib/stake.js';
 
 const el = document.getElementById('pop');
-const state = { view: null, settings: null, voice: null, update: null };
+const state = { view: null, settings: null, voice: null, update: null, account: null };
 
 
 // the next duel: each owner's face and name on their side, a long name trimmed with "…" (the full one on hover)
@@ -59,7 +59,7 @@ function render() {
   const u = state.update;
   const upd = u?.latest && u.ready ? `<div class="tup"><span>✦ Augur <b>${esc(u.latest.version)}</b> is ready</span><button id="tu">${u.installing ? 'Restarting…' : 'Restart to update'}</button></div>` : '';
   const foot = upd + `<div class="ft"><span>Today <b>${fmt(today[0])}/${fmt(today[1])}</b>${today[1] ? ` · ${pct(today[0] / today[1])}` : ''}${profit == null ? '' : ` · <b class="${profit >= 0 ? 'ok' : 'bad'}">${signed(profit)}</b>`}</span><span class="fb"><button id="open">Open Augur ›</button><button id="quit" class="qt" title="Quit Augur" aria-label="Quit Augur"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></span></div>`;
-  const card = autoCard(state.auto);
+  const card = sessionCard(state.account) + autoCard(state.auto);
   if (!p) {
     el.innerHTML = quiet(view, card) + foot;
   } else {
@@ -88,12 +88,19 @@ function render() {
   }
   document.getElementById('open').onclick = () => invoke('open_window', { tab: 'live' });
   document.getElementById('afix')?.addEventListener('click', () => invoke('open_window', { tab: 'autobet' }));
+  document.getElementById('sfix')?.addEventListener('click', () => invoke('sign_in'));
   document.getElementById('tu')?.addEventListener('click', (e) => {
     e.target.disabled = true;
     invoke('update_install');
   });
   document.getElementById('quit').onclick = () => invoke('quit_app');
   fit();
+}
+
+// the saved PalDuels sign-in stopped working: a red card under the header, with Sign in
+function sessionCard(a) {
+  if (!a?.signed_in || a.session !== 'expired') return '';
+  return `<div class="acard bad"><span class="ai">⚠</span><div><b>PalDuels sign-in expired</b><small>Your bets, balance, pool and pal box have stopped updating.</small></div><button id="sfix">Sign in</button></div>`;
 }
 
 // armed, a card under the header: what auto betting is waiting for, or (red, with Fix) why it can't bet
@@ -120,6 +127,10 @@ listen('autobet', (v) => {
   state.auto = v;
   render();
 });
+listen('session', (a) => {
+  state.account = a;
+  render();
+});
 listen('live', (v) => {
   state.view = v;
   render();
@@ -128,6 +139,7 @@ state.settings = await invoke('get_settings');
 state.view = await invoke('live');
 state.update = await invoke('update_view');
 state.auto = await invoke('auto_view').catch(() => null);
+state.account = await invoke('account').catch(() => null);
 render();
 keepRingsFitted();
 // for the headless UI tests

@@ -2009,6 +2009,78 @@ fn tray_popover_says_when_the_feed_cant_be_read() {
     assert!(t.contains("can’t read palduels") && !t.contains("can’t reach"), "{t}");
 }
 
+/// The saved PalDuels sign-in stopped working: a red bar over every tab with Sign in again, a red dot on Settings,
+/// and Settings › Account and Your bets say so. Ends on Settings › Account for the screenshot.
+const SESSION_DRIVER: &str = r#"
+DATA.account = { signed_in: true, name: 'player-07', session: 'expired', checked_at: Date.now() - 60000, expired_at: Date.now() - 3 * 3600000 };
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 60 && !window.augur; i++) await sleep(100);
+  await sleep(300);
+  const out = { bar: document.getElementById('sessbar')?.innerText || '', dot: document.querySelector('.nav.gear').classList.contains('dot-bad') };
+  window.augur.state.view = 'bets';
+  await window.augur.show('history');
+  await sleep(300);
+  out.bets = document.getElementById('main').innerText;
+  out.barOnHistory = !!document.getElementById('sessbar');
+  window.augur.state.settingsPage = 'account';
+  await window.augur.show('settings');
+  await sleep(300);
+  out.account = document.getElementById('main').innerText;
+  out.again = !!document.getElementById('si');
+  out.errors = window.__errors;
+  document.getElementById('report').textContent = JSON.stringify(out);
+})();
+"#;
+
+#[test]
+fn an_expired_sign_in_shows_everywhere() {
+    if !have_chrome() {
+        return;
+    }
+    let shots = std::env::var_os("AUGUR_UI_SHOTS").map(PathBuf::from);
+    let r = render(serve("index.html", &fixture_data(), SESSION_DRIVER), "session", shots.as_deref().map(|f| (f, "session")));
+    assert_eq!(r["errors"], json!([]), "script errors: {}", r["errors"]);
+    let bar = r["bar"].as_str().unwrap().to_lowercase();
+    assert!(bar.contains("sign-in has expired") && bar.contains("3h ago") && bar.contains("sign in again"), "{bar}");
+    assert!(r["dot"] == json!(true) && r["barOnHistory"] == json!(true), "{r}");
+    assert!(r["bets"].as_str().unwrap().to_lowercase().contains("sign-in expired 3h ago"), "{}", r["bets"]);
+    let account = r["account"].as_str().unwrap().to_lowercase();
+    assert!(account.contains("expired: palduels stopped taking your sign-in 3h ago") && r["again"] == json!(true), "{account}");
+}
+
+/// The same in the popover: a red card with Sign in, above everything else.
+const TRAY_SESSION_DRIVER: &str = r#"
+DATA.account = { signed_in: true, name: 'player-07', session: 'expired', checked_at: 1, expired_at: 1 };
+(async () => {
+  document.body.style.width = '340px';
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 60 && !window.augur; i++) await sleep(100);
+  await sleep(200);
+  document.getElementById('report').textContent = JSON.stringify({ tray: document.getElementById('pop').innerText, fix: !!document.getElementById('sfix'), errors: window.__errors });
+})();
+"#;
+
+#[test]
+fn tray_popover_warns_when_the_sign_in_expired() {
+    if !have_chrome() {
+        return;
+    }
+    let shots = std::env::var_os("AUGUR_UI_SHOTS").map(PathBuf::from);
+    let r = render_at(
+        serve("tray.html", &fixture_data(), TRAY_SESSION_DRIVER),
+        "tray-session",
+        shots.as_deref().map(|f| (f, "tray-session")),
+        (340, 640),
+    );
+    assert_eq!(r["errors"], json!([]), "script errors: {}", r["errors"]);
+    let t = r["tray"].as_str().unwrap().to_lowercase();
+    assert!(t.contains("palduels sign-in expired") && r["fix"] == json!(true), "{t}");
+    // working, it says nothing
+    let ok = render(serve("tray.html", &fixture_data(), &TRAY_SESSION_DRIVER.replace("'expired'", "'ok'")), "tray-session-ok", None);
+    assert!(!ok["tray"].as_str().unwrap().to_lowercase().contains("sign-in expired"), "{}", ok["tray"]);
+}
+
 /// You › Pals after keeping a new roll while the site's box still shows the old one: the card shows the kept IVs
 /// (Swee's real roll: 28/92/95) and says the site is catching up; opening a pal never moves the cards.
 const KEEP_DRIVER: &str = r#"

@@ -74,7 +74,9 @@ async function renderBets(app, controls) {
   const reading = imp.phase === 'bets' && imp.total;
   const status = !acct.signed_in && !b.stored
     ? 'Sign in (Settings › Account) and Augur reads your picks list: it’s only shown to you when signed in.'
-    : `${fmt(b.stored)} bets read${reading ? ` of ${fmt(imp.total)}${imp.paused ? ' · paused while a duel is up' : ''}` : ''} · last read ${ago(b.synced_at)}${imp.last_error ? `<br><span class="bad">${esc(imp.last_error)}</span>` : ''}`;
+    : acct.signed_in && acct.session === 'expired'
+      ? `<span class="bad">Your PalDuels sign-in expired ${esc(ago(acct.expired_at))}: these are the bets read before then. Sign in again in Settings › Account.</span>`
+      : `${fmt(b.stored)} bets read${reading ? ` of ${fmt(imp.total)}${imp.paused ? ' · paused while a duel is up' : ''}` : ''} · last read ${ago(b.synced_at)}${imp.last_error ? `<br><span class="bad">${esc(imp.last_error)}</span>` : ''}`;
   const lead = c.augur - c.yours;
   const max = Math.max(Math.abs(c.augur), Math.abs(c.yours), 1);
   const bet = c.followed + c.deviated;

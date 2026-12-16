@@ -1263,6 +1263,31 @@ fn a_home_edge_shows_in_the_breakdown() {
     }
 }
 
+/// Settings the learner blended out of steps of 0.05 can carry float noise (0.1 + 0.2 is 0.30000000000000004): Model
+/// shows them as 0.3, in the settings and in what it changed.
+#[test]
+fn noisy_settings_read_cleanly() {
+    if !have_chrome() {
+        return;
+    }
+    let noisy = 0.1 + 0.2;
+    let mut data = fixture_data();
+    data["model_view"]["settings"]["HIT_WEIGHT"] = json!(noisy);
+    let at_ms = data["model_view"]["changes"][0]["at_ms"].clone();
+    data["model_view"]["changes"] =
+        json!([{ "at_ms": at_ms, "key": "HIT_WEIGHT", "from": noisy, "to": 0.25, "loss": [0.647, 0.646], "n": 239 }]);
+    let port = serve("index.html", &data, MAIN_DRIVER);
+    if let Some(folder) = std::env::var_os("AUGUR_UI_SHOTS").map(PathBuf::from) {
+        let folder = folder.join("noisy");
+        std::fs::create_dir_all(&folder).unwrap();
+        render(port, "model", Some((&folder, "model")));
+    }
+    let r = render_at(port, "main", None, (1280, 720));
+    assert_eq!(r["errors"], json!([]), "script errors: {}", r["errors"]);
+    let model = r["model"].as_str().unwrap();
+    assert!(model.contains("^0.3") && !model.contains("0000"), "{model}");
+}
+
 /// A log-odds number as the breakdown writes it: a sign (− for minus), two places.
 fn signed_logit(x: f64) -> String {
     format!(

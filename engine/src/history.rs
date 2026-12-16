@@ -99,7 +99,9 @@ pub fn eras(calls: &[CallRecord]) -> Vec<Era> {
                         for k in Settings::KEYS {
                             let (x, y) = (a.get(k).unwrap_or_default(), b.get(k).unwrap_or_default());
                             if (x - y).abs() > 1e-9 {
-                                ch.push(format!("{k} {x} → {y}"));
+                                // to three places, so float noise from older settings doesn't show (0.3, not 0.30000000000000004)
+                                let num = |v: f64| (v * 1000.0).round() / 1000.0;
+                                ch.push(format!("{k} {} → {}", num(x), num(y)));
                             }
                         }
                     }
@@ -575,7 +577,8 @@ mod tests {
             (c.version, c.model) = match i {
                 0..=9 => (String::new(), model(1.5)),
                 10..=14 => ("0.1.5".into(), model(1.5)),
-                _ => ("0.1.5".into(), model(1.4)),
+                // float noise from an older run's settings
+                _ => ("0.1.5".into(), model(1.1 + 0.3)),
             };
         }
         let e = eras(&calls);

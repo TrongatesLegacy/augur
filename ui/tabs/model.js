@@ -8,19 +8,22 @@ import { empty, icon, ring } from '../lib/viz.js';
 const slider = (label, v, lo, hi, shown, note = '') =>
   `<div class="set"><span>${label}${note}</span><div class="slw"><div class="sl"><b style="width:${((v - lo) / (hi - lo)) * 100}%"></b><i style="left:${((v - lo) / (hi - lo)) * 100}%"></i></div><div class="se"><span>${lo}</span><span>${hi}</span></div></div><span class="v">${shown}</span></div>`;
 
+// a setting's value without float noise: a learned 0.1 + 0.2 reads 0.3, not 0.30000000000000004
+export const knobNum = (v) => (v == null ? v : +(+v).toFixed(3));
+
 // every setting: label, range, how its value reads
 export const KNOBS = {
-  TYPE_BONUS: ['Type edge bonus', 1, 2.5, (v) => `${v}×`],
-  TYPE_RESIST: ['Resisted moves', 1, 2.5, (v) => `÷${v}`],
-  POWER_EXP: ['Move power weight', 0, 1, (v) => `^${v}`],
-  STATS_STEEPNESS: ['Stats → chance', 1, 6, (v) => `${v}`],
-  SPECIES_WEIGHT: ['Species records', 0, 2.5, (v) => `${v}`],
-  SPECIES_LIVE: ['Records on real calls', 0, 2, (v) => `${v}`],
-  PAL_H2H_WEIGHT: ['Pal head to head', 0, 1.5, (v) => `${v}`],
-  COOLDOWN_EXP: ['Cooldown passives', 0, 1, (v) => `^${v}`],
-  HIT_WEIGHT: ['Real hit size', 0, 1, (v) => `^${v}`],
-  PAL_RANK_WEIGHT: ['Pal rank', 0, 0.5, (v) => `×${v}`],
-  HOME_EDGE: ['Home edge', -0.5, 0.5, (v) => `${v > 0 ? '+' : ''}${v}`],
+  TYPE_BONUS: ['Type edge bonus', 1, 2.5, (v) => `${knobNum(v)}×`],
+  TYPE_RESIST: ['Resisted moves', 1, 2.5, (v) => `÷${knobNum(v)}`],
+  POWER_EXP: ['Move power weight', 0, 1, (v) => `^${knobNum(v)}`],
+  STATS_STEEPNESS: ['Stats → chance', 1, 6, (v) => `${knobNum(v)}`],
+  SPECIES_WEIGHT: ['Species records', 0, 2.5, (v) => `${knobNum(v)}`],
+  SPECIES_LIVE: ['Records on real calls', 0, 2, (v) => `${knobNum(v)}`],
+  PAL_H2H_WEIGHT: ['Pal head to head', 0, 1.5, (v) => `${knobNum(v)}`],
+  COOLDOWN_EXP: ['Cooldown passives', 0, 1, (v) => `^${knobNum(v)}`],
+  HIT_WEIGHT: ['Real hit size', 0, 1, (v) => `^${knobNum(v)}`],
+  PAL_RANK_WEIGHT: ['Pal rank', 0, 0.5, (v) => `×${knobNum(v)}`],
+  HOME_EDGE: ['Home edge', -0.5, 0.5, (v) => `${v > 0 ? '+' : ''}${knobNum(v)}`],
 };
 
 // a setting's value: Records on real calls follows Species records until it's learned or set

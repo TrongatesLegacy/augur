@@ -20,6 +20,8 @@ pub struct Imported {
     /// bets in the whole picks history
     pub total: u64,
     pub balance: Option<u64>,
+    /// the site showed the profile without the picks list: the saved sign-in has expired
+    pub signed_out: bool,
 }
 
 /// Reads the picks list: newer pages while whole pages are new, then the pages older than anything stored (the first
@@ -32,14 +34,17 @@ pub fn import(
     now_ms: u64,
 ) -> Result<Imported> {
     let mut p = Progress { phase: "bets".into(), ..Default::default() };
-    let Some((first, balance, account)) = read(page, 1, &mut p)? else { return Ok(Imported::default()) };
+    let Some(body) = page(1, &mut p) else { return Ok(Imported::default()) };
+    // only you see your picks list: a first page without it means the site no longer knows the saved sign-in
+    let Some(first) = site::parse_picks(&body) else { return Ok(Imported { signed_out: true, ..Default::default() }) };
+    let (balance, account) = (site::parse_balance(&body), site::parse_account(&body));
     if let Some(b) = balance {
         db::meta_set(conn, "balance", &b.to_string())?;
     }
     // the same page has the rest of your profile: kept for the You tab
     db::meta_set(conn, "account_page", &serde_json::to_string(&account)?)?;
     db::meta_set(conn, "account_page_at", &now_ms.to_string())?;
-    let mut out = Imported { new: db::save_picks(conn, &first.picks, now_ms)?, total: first.total, balance };
+    let mut out = Imported { new: db::save_picks(conn, &first.picks, now_ms)?, total: first.total, balance, signed_out: false };
     let (mut at, mut pages, mut total) = (1u32, first.pages, first.total);
     let mut fresh = !first.picks.is_empty() && out.new == first.picks.len();
     loop {
@@ -116,6 +121,7 @@ fn read(
     let Some(body) = page(n, p) else { return Ok(None) };
     match site::parse_picks(&body) {
         Some(pg) => Ok(Some((pg, site::parse_balance(&body), site::parse_account(&body)))),
+        // past the first page: the sign-in lapsed mid-read, and the next read finds it out
         None => Err(Error::Parse("your picks: they only show when signed in, so sign in again in Settings".into())),
     }
 }
@@ -428,6 +434,19 @@ mod tests {
         assert_eq!((account.balance, account.titles_earned, at), (Some(248_120), Some((16, 52)), 1_794_400_100_000));
     }
 
+    /// An expired sign-in gets the profile without the picks list: the import says so, and keeps what it has.
+    #[test]
+    fn an_expired_sign_in_is_reported() {
+        let conn = seeded();
+        let stop = AtomicBool::new(false);
+        let ctl = Control { stop: &stop, busy: &|| false, progress: &|_| {} };
+        let mut pages = |_: u32, _: &mut Progress| Some(crate::seed::page("user-trongateslegacy.html"));
+        let got = import(&conn, &mut pages, &ctl, 1_794_400_100_000).unwrap();
+        assert!(got.signed_out && got.new == 0, "{got:?}");
+        assert_eq!(db::bets(&conn).unwrap().len(), 13, "the bets read before stay");
+        assert_eq!(balance(&conn), Some(248_000), "and so does the balance");
+    }
+
     /// A duel between two made-up owners' pals, fought `mins` after the seed's picks list was read.
     fn duel(conn: &Connection, id: i64, mins: i64, winner: &str) {
         let at: String = conn
@@ -531,15 +550,6 @@ mod tests {
         duel(&conn, 9102, -1, "home");
         db::save_picks(&conn, &[Pick { result: None, winner: None, ..pick(15, "home", None) }], crate::seed::BETS_READ_AT).unwrap();
         assert_eq!((link_unclipped(&conn).unwrap(), link_of(&conn, 15)), (0, None));
-    }
-
-    #[test]
-    fn a_signed_out_page_is_an_error() {
-        let conn = db::open_memory().unwrap();
-        let stop = AtomicBool::new(false);
-        let ctl = Control { stop: &stop, busy: &|| false, progress: &|_| {} };
-        let mut pages = |_: u32, _: &mut Progress| Some(crate::seed::page("user-trongateslegacy.html"));
-        assert!(import(&conn, &mut pages, &ctl, 1).unwrap_err().to_string().contains("sign in"));
     }
 
     #[test]

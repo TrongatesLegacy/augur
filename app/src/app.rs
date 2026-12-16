@@ -636,6 +636,17 @@ fn bets_loop(app: AppHandle, shared: Arc<Shared>) {
             let ctl = backfill::Control { stop: &shared.stop, busy: &busy, progress: &progress };
             let mut page = |n: u32, p: &mut Progress| pacer.get(&format!("{}/u/{user}?bp={n}", site::BASE), |b| b.to_string(), &ctl, p);
             let outcome = bets::import(&conn, &mut page, &ctl, now_ms());
+            // the picks list only shows signed in: reading it is how Augur knows the sign-in still works
+            if let Ok(imp) = &outcome {
+                note_session(&app, &shared, imp.signed_out);
+            }
+            let outcome = outcome.and_then(|imp| {
+                if imp.signed_out {
+                    Err(augur_engine::Error::Parse("your PalDuels sign-in has expired: sign in again in Settings › Account".into()))
+                } else {
+                    Ok(imp)
+                }
+            });
             // an auto bet the chat couldn't confirm is confirmed once your picks list shows it
             if outcome.is_ok() {
                 let seen: std::collections::HashMap<u64, u64> = conn
@@ -1199,16 +1210,61 @@ fn hide_popover(app: AppHandle) {
     }
 }
 
-#[derive(Serialize)]
-struct Account {
+/// Your PalDuels sign-in: whether one is saved, and whether the site still takes it.
+#[derive(Clone, Default, Serialize)]
+pub struct Account {
     signed_in: bool,
     name: Option<String>,
+    /// the saved sign-in's last check against the site (reading your picks list): "ok", "expired", or "" before the
+    /// first check (and while bets import is off, which is what checks it)
+    session: String,
+    /// when it was last checked (ms), and when it was first found expired
+    checked_at: u64,
+    expired_at: u64,
+}
+
+/// What the site last said about the saved sign-in, kept in the store so it shows straight away at the next start.
+#[derive(Default, serde::Deserialize, Serialize)]
+struct Session {
+    state: String,
+    checked_at: u64,
+    expired_at: u64,
+}
+
+fn account_of(shared: &Shared) -> Account {
+    let conn = shared.db().ok();
+    let meta = |k: &str| conn.as_ref().and_then(|c| db::meta_get(c, k).ok().flatten());
+    let signed_in = secure::load(&shared.dir).is_some();
+    let s: Session = meta("session").and_then(|v| serde_json::from_str(&v).ok()).filter(|_| signed_in).unwrap_or_default();
+    Account { signed_in, name: meta("account"), session: s.state, checked_at: s.checked_at, expired_at: s.expired_at }
+}
+
+/// Records what reading your picks list found out about the sign-in, and tells the windows when it changes.
+fn note_session(app: &AppHandle, shared: &Shared, expired: bool) {
+    let Ok(conn) = shared.db() else { return };
+    let was: Session = db::meta_get(&conn, "session").ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let state = if expired { "expired" } else { "ok" };
+    let expired_at = if !expired {
+        0
+    } else if was.state == "expired" {
+        was.expired_at
+    } else {
+        now_ms()
+    };
+    let now = Session { state: state.into(), checked_at: now_ms(), expired_at };
+    let _ = db::meta_set(&conn, "session", &serde_json::to_string(&now).unwrap_or_default());
+    if was.state != state {
+        journal::line(
+            &shared.dir,
+            &format!("PalDuels sign-in: {}", if expired { "expired (the picks list didn't show)" } else { "working" }),
+        );
+        let _ = app.emit("session", account_of(shared));
+    }
 }
 
 #[tauri::command]
 fn account(shared: tauri::State<'_, Arc<Shared>>) -> Account {
-    let name = db::open(&settings::db_path(&shared.dir)).ok().and_then(|c| db::meta_get(&c, "account").ok().flatten());
-    Account { signed_in: secure::load(&shared.dir).is_some(), name }
+    account_of(&shared)
 }
 
 /// Opens palduels.com's sign-in in its own window. Once the site lands on a profile page the session cookie is saved,
@@ -1244,7 +1300,10 @@ async fn sign_in(app: AppHandle) -> Cmd<()> {
                 if !header.is_empty() && secure::store(&shared.dir, &header).is_ok() {
                     if let Ok(conn) = shared.db() {
                         let _ = db::meta_set(&conn, "account", &name);
+                        // a new sign-in: unchecked until the picks list is read again (straight away)
+                        let _ = conn.execute("DELETE FROM meta WHERE key = 'session'", []);
                     }
+                    let _ = handle.emit("session", account_of(&shared));
                     shared.bets_now.store(true, Ordering::Relaxed);
                     let _ = handle.emit("account", &name);
                     let _ = w.close();
@@ -1260,9 +1319,10 @@ async fn sign_in(app: AppHandle) -> Cmd<()> {
 fn sign_out(app: AppHandle, shared: tauri::State<'_, Arc<Shared>>) {
     secure::clear(&shared.dir);
     if let Ok(conn) = shared.db() {
-        let _ = conn.execute("DELETE FROM meta WHERE key = 'account'", []);
+        let _ = conn.execute("DELETE FROM meta WHERE key IN ('account', 'session')", []);
     }
     let _ = app.emit("account", "");
+    let _ = app.emit("session", account_of(&shared));
 }
 
 pub fn run() {

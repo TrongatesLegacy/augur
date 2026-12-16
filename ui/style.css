@@ -270,7 +270,15 @@ td .two small b { color: var(--gold); font-weight: 700; }
 .uring.bad span { color: var(--bad); }
 .uring.spin svg { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(270deg); } }
-.upbar { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; border-radius: 16px; background: rgba(24,20,44,.92); border: 1px solid rgba(255,207,107,.4); box-shadow: 0 18px 50px -12px rgba(0,0,0,.8), 0 0 30px -10px rgba(255,207,107,.35); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); animation: rise .35s cubic-bezier(.2,.8,.2,1); max-width: calc(100% - 140px); }
+/* a settings row's buttons, side by side */
+.srbtns { display: flex; gap: 8px; flex: none; }
+/* the bars floating over the bottom of the window, stacked: a sign-in that stopped working, an update */
+.floatbars { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 40; display: grid; justify-items: center; gap: 10px; max-width: calc(100% - 140px); }
+.floatbars:empty { display: none; }
+.upbar { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; border-radius: 16px; background: rgba(24,20,44,.92); border: 1px solid rgba(255,207,107,.4); box-shadow: 0 18px 50px -12px rgba(0,0,0,.8), 0 0 30px -10px rgba(255,207,107,.35); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); animation: rise .35s cubic-bezier(.2,.8,.2,1); max-width: 100%; }
+.upbar.bad { border-color: rgba(255,95,109,.5); box-shadow: 0 18px 50px -12px rgba(0,0,0,.8), 0 0 30px -10px rgba(255,95,109,.35); }
+.upbar.bad .ui-g { color: #2a0610; background: linear-gradient(180deg, #ff9aa3, var(--bad)); box-shadow: 0 0 14px rgba(255,95,109,.5); }
+.upbar.bad small { white-space: normal; }
 .upbar.news { border-color: rgba(61,220,151,.45); box-shadow: 0 18px 50px -12px rgba(0,0,0,.8), 0 0 30px -10px rgba(61,220,151,.3); }
 .upbar > div { display: grid; margin-right: 6px; min-width: 0; }
 .upbar b { font: 800 16px var(--cond); letter-spacing: .04em; white-space: nowrap; }
@@ -283,6 +291,7 @@ td .two small b { color: var(--gold); font-weight: 700; }
 .note-card { border-color: rgba(61,220,151,.35); background: linear-gradient(160deg, rgba(61,220,151,.10), rgba(61,220,151,.02)); }
 .notes { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; color: var(--t2); }
 .nav.gear { position: relative; }
+.nav.gear.dot-bad::after { content: ""; position: absolute; top: 6px; right: 9px; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 0 3px var(--ink), 0 0 10px var(--bad); }
 .nav.gear.dot-on::after { content: ""; position: absolute; top: 6px; right: 9px; width: 9px; height: 9px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 0 3px var(--ink), 0 0 10px var(--gold); }
 
 /* between duels and off air (Live and the popover) */

@@ -3,7 +3,7 @@ import { activity, activityHtml, FLASH_MS } from './lib/activity.js';
 import { hideChat, placeChat } from './lib/auto.js';
 import { keepRingsFitted } from './lib/viz.js';
 import { invoke, listen } from './lib/bridge.js';
-import { esc } from './lib/format.js';
+import { ago, esc } from './lib/format.js';
 import * as history from './tabs/history.js';
 import * as live from './tabs/live.js';
 import * as model from './tabs/model.js';
@@ -182,7 +182,7 @@ function showUpdate(u) {
   if (!bar) {
     bar = Object.assign(document.createElement('div'), { id: 'upbar', className: 'upbar' });
     bar.setAttribute('role', 'status');
-    document.body.append(bar);
+    bars().append(bar);
   }
   bar.classList.toggle('news', !ready && !!news);
   bar.innerHTML = u.installing
@@ -204,6 +204,38 @@ function showUpdate(u) {
   });
 }
 app.badge = showUpdate;
+
+// the bars over the bottom of the window, stacked so they never cover each other
+function bars() {
+  let b = document.getElementById('floatbars');
+  if (!b) document.body.append((b = Object.assign(document.createElement('div'), { id: 'floatbars', className: 'floatbars' })));
+  return b;
+}
+
+// The saved PalDuels sign-in stopped working (the site no longer shows your picks list with it): a red bar over every
+// tab and a red dot on Settings until you sign in again, since your bets, balance, the pool and your pal box quietly
+// stop updating.
+function showSession(a) {
+  app.state.account = a;
+  const expired = !!(a?.signed_in && a.session === 'expired');
+  gear.classList.toggle('dot-bad', expired);
+  let bar = document.getElementById('sessbar');
+  if (!expired) return bar?.remove();
+  if (!bar) {
+    bar = Object.assign(document.createElement('div'), { id: 'sessbar', className: 'upbar bad' });
+    bar.setAttribute('role', 'alert');
+    bars().prepend(bar);
+  }
+  bar.innerHTML = `<span class="ui-g">!</span><div><b>Your PalDuels sign-in has expired</b><small>Expired ${esc(ago(a.expired_at))}: your bets, balance, the pool and your pal box aren’t updating</small></div>
+    <button class="btn sm" id="sessgo">Sign in again</button>`;
+  bar.querySelector('#sessgo').onclick = () => invoke('sign_in').catch((e) => app.flash(e));
+}
+listen('session', (a) => {
+  showSession(a);
+  showYou(!!a?.signed_in);
+  if (app.state.tab === 'settings') settings.render(app);
+  if (app.state.tab === 'history') history.render(app);
+});
 listen('update', (u) => {
   showUpdate(u);
   if (app.state.tab === 'settings' && app.state.settingsPage === 'updates') settings.render(app);
@@ -225,7 +257,9 @@ busy.fetch = await invoke('backfill_progress');
 busy.sync = await invoke('sync_view').catch(() => null);
 showActivity();
 showWelcome(app.state.live);
-showYou((await invoke('account')).signed_in);
+const acct = await invoke('account');
+showYou(acct.signed_in);
+showSession(acct);
 showUpdate(await invoke('update_view'));
 await app.show('live');
 // numbers in rings keep clear of the ring in whatever font draws them

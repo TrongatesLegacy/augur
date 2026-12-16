@@ -2,8 +2,8 @@
 import { invoke } from './bridge.js';
 import { chanceText, esc, fmt, initials, pct } from './format.js';
 
-export const VOICES = ['Yoda', 'Gollum', 'Dr. Rockso', 'Scooby-Doo', 'Daffy Duck'];
-export const SHORT = { Yoda: 'Yoda', Gollum: 'Gollum', 'Dr. Rockso': 'Rockso', 'Scooby-Doo': 'Scooby', 'Daffy Duck': 'Daffy' };
+export const VOICES = ['Yoda', 'Gollum', 'Dr. Rockso', 'Scooby-Doo', 'Wayne'];
+export const SHORT = { Yoda: 'Yoda', Gollum: 'Gollum', 'Dr. Rockso': 'Rockso', 'Scooby-Doo': 'Scooby', Wayne: 'Wayne' };
 
 // A pal's orb: coloured initials straight away, swapped for its art once cached (palduels.com, personal use).
 // A player's face works the same way with their Kick profile picture.

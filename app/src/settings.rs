@@ -31,7 +31,7 @@ pub struct AppSettings {
     pub launch_at_login: bool,
     /// at launch, only the tray icon appears (off: the window opens too)
     pub start_in_tray: bool,
-    /// voices shown, in order: Yoda, Gollum, Dr. Rockso, Scooby-Doo, Daffy Duck
+    /// voices shown, in order: Yoda, Gollum, Dr. Rockso, Scooby-Doo, Wayne
     pub voices: Vec<String>,
     pub default_voice: String,
     /// show the chat lines and their copy button (in the tray and on Live)
@@ -114,7 +114,18 @@ impl AppSettings {
         if s.auto_bet.max_credits_per_day == autobet::OLD_MAX_CREDITS_PER_DAY {
             s.auto_bet.max_credits_per_day = autobet::MAX_CREDITS_PER_DAY;
         }
+        s.rename_old_voice();
         s
+    }
+
+    /// Wayne took Daffy Duck's place: a copy that showed or defaulted to Daffy gets Wayne.
+    pub fn rename_old_voice(&mut self) {
+        let (old, new) = augur_engine::voices::OLD_VOICE;
+        for v in self.voices.iter_mut().chain(std::iter::once(&mut self.default_voice)) {
+            if v == old {
+                *v = new.into();
+            }
+        }
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -126,6 +137,14 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daffy_duck_becomes_wayne() {
+        let mut s =
+            AppSettings { voices: vec!["Yoda".into(), "Daffy Duck".into()], default_voice: "Daffy Duck".into(), ..Default::default() };
+        s.rename_old_voice();
+        assert_eq!((s.voices, s.default_voice.as_str()), (vec!["Yoda".to_string(), "Wayne".to_string()], "Wayne"));
+    }
 
     #[test]
     fn polling_waits_in_the_range() {

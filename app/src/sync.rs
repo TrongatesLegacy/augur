@@ -93,7 +93,9 @@ fn run_once(app: &AppHandle, shared: &Shared) {
     if !got.settings.is_empty() {
         let mut v = serde_json::to_value(&current).unwrap_or_default();
         sync::apply(&mut v, &got.settings);
-        if let Ok(next) = serde_json::from_value::<AppSettings>(v) {
+        if let Ok(mut next) = serde_json::from_value::<AppSettings>(v) {
+            // a computer still on an older version may send Daffy Duck
+            next.rename_old_voice();
             let _ = next.save(&shared.dir);
             *shared.settings.lock().unwrap() = next.clone();
             let _ = app.emit("settings", &next);

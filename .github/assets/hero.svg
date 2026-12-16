@@ -131,7 +131,7 @@ text { font-family: "Barlow Condensed", "Avenir Next Condensed", "Arial Narrow",
       <g class="chip c2"><rect x="98" y="258" width="70" height="22" rx="7" fill="#ffcf6b" fill-opacity=".14" stroke="#ffcf6b" stroke-opacity=".45"/><text x="133" y="273" fill="#ffcf6b">Gollum</text></g>
       <g class="chip c3"><rect x="174" y="258" width="70" height="22" rx="7" fill="#ffcf6b" fill-opacity=".14" stroke="#ffcf6b" stroke-opacity=".45"/><text x="209" y="273" fill="#ffcf6b">Rockso</text></g>
       <g class="chip c4"><rect x="250" y="258" width="70" height="22" rx="7" fill="#ffcf6b" fill-opacity=".14" stroke="#ffcf6b" stroke-opacity=".45"/><text x="285" y="273" fill="#ffcf6b">Scooby</text></g>
-      <g class="chip c5"><rect x="326" y="258" width="72" height="22" rx="7" fill="#ffcf6b" fill-opacity=".14" stroke="#ffcf6b" stroke-opacity=".45"/><text x="362" y="273" fill="#ffcf6b">Daffy</text></g>
+      <g class="chip c5"><rect x="326" y="258" width="72" height="22" rx="7" fill="#ffcf6b" fill-opacity=".14" stroke="#ffcf6b" stroke-opacity=".45"/><text x="362" y="273" fill="#ffcf6b">Wayne</text></g>
     </g>
     <g class="sans" font-size="13.5" fill="#f2f0fa">
       <text x="22" y="302" class="v v1">Win, Chillet Lux will. Hits harder, it does. (83%)</text>

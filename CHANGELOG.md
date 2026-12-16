@@ -2,7 +2,10 @@
 
 Augur is in beta, so versions start with 0. Every update raises the last number (0.1.0 → 0.1.1 → 0.1.2 …). The middle number only goes up for a big milestone. Version 1.0 will be the first finished release.
 
-## 0.1.46 (current)
+## 0.1.47 (current)
+- Show learned model settings without float noise (0.3, not 0.30000000000000004)
+
+## 0.1.46
 - Update serde_json for three security advisories
 - A time call's odd payout is logged once
 - The model learns the home side's edge from real calls

@@ -894,7 +894,21 @@ td.goar { width: 18px; padding-left: 0; color: var(--t3); font-size: 16px; text-
 .lv em { font-style: normal; font-weight: 700; } .lv em.ok { color: var(--ok); } .lv em.bad { color: var(--bad); } .lv em.muted { color: var(--t3); }
 .lv em small { font-weight: 500; }
 /* a result whose breakdown (fixed rate, time call, pool share) is on hover */
-.lv em.split { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+.lv em.split { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; outline: none; }
+.bkd { position: fixed; z-index: 30; top: 0; left: 0; width: 270px; padding: 12px 14px; display: grid; gap: 8px;
+  background: #1b1828; border: 1px solid rgba(255,255,255,.1); border-radius: 12px; box-shadow: 0 14px 36px rgba(0,0,0,.5);
+  font-size: 12.5px; font-weight: 500; color: var(--t2); white-space: normal; text-align: left; text-decoration: none;
+  opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity .12s, transform .12s, visibility .12s; pointer-events: none; }
+.lv em.split:hover .bkd, .lv em.split:focus-visible .bkd, .lv em.split.open .bkd { opacity: 1; visibility: visible; transform: none; }
+.bkh { font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--t3); }
+.bkbar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: rgba(255,255,255,.06); }
+.bkbar i { display: block; height: 100%; } .bkbar i + i { border-left: 2px solid #1b1828; }
+.bkr { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 8px; }
+.bkr > span { display: grid; color: var(--t1); } .bkr small { font-size: 11px; color: var(--t3); }
+.bkr b { font-weight: 700; color: var(--ok); font-variant-numeric: tabular-nums; } .bkr b.bad { color: var(--bad); }
+.bksw { width: 10px; height: 10px; border-radius: 3px; }
+.bk-fixed { background: var(--gold); } .bk-time { background: var(--home); } .bk-pool { background: var(--away); }
+.bkt { grid-template-columns: 1fr auto; padding-top: 8px; border-top: 1px solid var(--line); } .bkt > span { font-weight: 700; }
 .ledger + .cnotes { margin-top: 3px; font-size: 11px; line-height: 1.35; }
 /* how the call changed while its fight was up: one line of steps, what changed each on hover */
 .ctl { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 0 6px; max-width: 100%; }

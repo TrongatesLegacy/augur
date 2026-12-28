@@ -5,12 +5,13 @@
 use crate::backfill::{self, Control, Progress};
 use crate::db::{self, CallRecord};
 use crate::error::{Error, Result};
-use crate::site::{self, Pick};
+use crate::health::{self, Reader};
+use crate::site::{self, Pick, Session};
 use crate::stake::{self, Odds, StakeSettings};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-/// The picks list shows 5 bets a page.
+/// The older picks list showed 5 bets a page (since December 2026 it's 20, and each page says how many).
 pub const PER_PAGE: u64 = 5;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -20,8 +21,13 @@ pub struct Imported {
     /// bets in the whole picks history
     pub total: u64,
     pub balance: Option<u64>,
-    /// the site showed the profile without the picks list: the saved sign-in has expired
-    pub signed_out: bool,
+    /// what the first page said about the sign-in (`site::session_of`): signed out is an expired sign-in; unknown
+    /// (neither) is left as it was
+    pub session: Session,
+    /// signed in, but the picks list wasn't one Augur recognises: the site has changed it, not the sign-in
+    pub unreadable: bool,
+    /// rows left for a later read: their duel isn't stored yet, and the list doesn't say which side was whose
+    pub held: usize,
 }
 
 /// Reads the picks list: newer pages while whole pages are new, then the pages older than anything stored (the first
@@ -35,16 +41,29 @@ pub fn import(
 ) -> Result<Imported> {
     let mut p = Progress { phase: "bets".into(), ..Default::default() };
     let Some(body) = page(1, &mut p) else { return Ok(Imported::default()) };
-    // only you see your picks list: a first page without it means the site no longer knows the saved sign-in
-    let Some(first) = site::parse_picks(&body) else { return Ok(Imported { signed_out: true, ..Default::default() }) };
-    let (balance, account) = (site::parse_balance(&body), site::parse_account(&body));
-    if let Some(b) = balance {
+    // whether you're signed in is the page header's to say, not the picks list's: a redesigned list isn't a lapsed
+    // sign-in
+    let session = site::session_of(&body);
+    let first = site::parse_picks(&body);
+    health::saw(Reader::Picks, site::picks_shape(&body, first.as_ref()));
+    let Some(first) = first else { return Ok(Imported { session, unreadable: session == Session::SignedIn, ..Default::default() }) };
+    let (balance, mut account) = (site::parse_balance(&body), site::parse_account(&body));
+    health::saw(Reader::Profile, site::account_shape(&account));
+    health::saw(Reader::Titles, site::titles_shape(&body, &account));
+    if let Some(b) = account.balance.or(balance) {
         db::meta_set(conn, "balance", &b.to_string())?;
     }
-    // the same page has the rest of your profile: kept for the You tab
+    // the same page has the rest of your profile: kept for the You tab, with the other title groups' titles as last
+    // read (the page shows one group's at a time)
+    if let Some((stored, _)) = account_page(conn) {
+        site::merge_titles(&mut account, &stored);
+    }
     db::meta_set(conn, "account_page", &serde_json::to_string(&account)?)?;
     db::meta_set(conn, "account_page_at", &now_ms.to_string())?;
-    let mut out = Imported { new: db::save_picks(conn, &first.picks, now_ms)?, total: first.total, balance, signed_out: false };
+    let per_page = if first.per_page > 0 { first.per_page } else { PER_PAGE };
+    let (picks, held) = orient(conn, first.picks)?;
+    let mut out = Imported { new: db::save_picks(conn, &picks, now_ms)?, total: first.total, balance, session, unreadable: false, held };
+    let first = site::PicksPage { picks, ..first };
     let (mut at, mut pages, mut total) = (1u32, first.pages, first.total);
     let mut fresh = !first.picks.is_empty() && out.new == first.picks.len();
     loop {
@@ -55,7 +74,7 @@ pub fn import(
         let next = if fresh {
             at + 1
         } else if oldest > 1 {
-            (total.saturating_sub(oldest - 1) / PER_PAGE + 1) as u32
+            (total.saturating_sub(oldest - 1) / per_page + 1) as u32
         } else {
             break;
         };
@@ -63,6 +82,9 @@ pub fn import(
             break;
         }
         let Some((pg, ..)) = read(page, next, &mut p)? else { break };
+        let (picks, held) = orient(conn, pg.picks)?;
+        out.held += held;
+        let pg = site::PicksPage { picks, ..pg };
         let saved = db::save_picks(conn, &pg.picks, now_ms)?;
         out.new += saved;
         fresh = fresh && !pg.picks.is_empty() && saved == pg.picks.len();
@@ -74,6 +96,63 @@ pub fn import(
     link_unclipped(conn)?;
     db::meta_set(conn, "bets_synced_at", &now_ms.to_string())?;
     Ok(out)
+}
+
+/// Gives rows read from the list by pick (`Pick::by_pick`, since December 2026) their sides and pals from the
+/// stored duel, and a win its stake from Augur's own bet on it (a loss shows its stake; a win doesn't, and one
+/// Augur didn't place keeps 0, which the payout rates leave out). A row whose duel isn't stored yet is held back
+/// for a later read: the live loop and the backfill store every duel. Returns the rows to save and how many were
+/// held.
+pub fn orient(conn: &Connection, picks: Vec<Pick>) -> Result<(Vec<Pick>, usize)> {
+    let mut out = Vec::with_capacity(picks.len());
+    let mut held = 0;
+    for p in picks {
+        if !p.by_pick {
+            out.push(p);
+            continue;
+        }
+        let duel = match p.duel_id {
+            Some(id) => db::get_duel(conn, id)?,
+            None => None,
+        };
+        let sides = duel.as_ref().and_then(|d| Some((d.home_owner.clone()?, d.away_owner.clone()?, d)));
+        let Some((home, away, d)) = sides else {
+            held += 1;
+            continue;
+        };
+        let picked_home = if home.eq_ignore_ascii_case(&p.home_owner) {
+            true
+        } else if away.eq_ignore_ascii_case(&p.home_owner) {
+            false
+        } else {
+            held += 1;
+            continue;
+        };
+        let backed = if picked_home { "home" } else { "away" };
+        let other = if picked_home { "away" } else { "home" };
+        // "home" in a row read by pick is the picked side
+        let winner = p.winner.as_deref().map(|w| if w == "home" { backed } else { other }.to_string()).or(d.winner.clone());
+        let stake = if p.stake > 0 {
+            p.stake
+        } else {
+            conn.query_row(
+                "SELECT amount FROM auto_bets WHERE duel_id = ?1 AND side = ?2 AND test = 0 AND status NOT IN ('cancelled', 'skipped', 'failed')
+                 ORDER BY id DESC LIMIT 1",
+                rusqlite::params![p.duel_id.map(|d| d as i64), backed],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+            .map_or(0, |a| a.max(0) as u64)
+        };
+        let (home_pal, away_pal) = match (d.home_pal.clone(), d.away_pal.clone()) {
+            (Some(h), Some(a)) => (h, a),
+            _ if picked_home => (p.home_pal.clone(), p.away_pal.clone()),
+            _ => (p.away_pal.clone(), p.home_pal.clone()),
+        };
+        out.push(Pick { home_owner: home, away_owner: away, home_pal, away_pal, backed: backed.into(), winner, stake, by_pick: false, ..p });
+    }
+    Ok((out, held))
 }
 
 /// How far a fight can be from when its bet was first read and still be that bet's (ms). The list is read around
@@ -429,7 +508,7 @@ mod tests {
         let again = import(&conn, &mut pages, &ctl, 1_794_400_100_000).unwrap();
         assert_eq!(again.new, 0);
         assert_eq!(*read.borrow(), [1], "nothing new on page 1 and nothing older missing: one page read");
-        assert_eq!(balance(&conn), Some(248_000));
+        assert_eq!(balance(&conn), Some(248_120), "the profile's exact figure over the header's 248k");
         let (account, at) = account_page(&conn).unwrap();
         assert_eq!((account.balance, account.titles_earned, at), (Some(248_120), Some((16, 52)), 1_794_400_100_000));
     }
@@ -442,9 +521,71 @@ mod tests {
         let ctl = Control { stop: &stop, busy: &|| false, progress: &|_| {} };
         let mut pages = |_: u32, _: &mut Progress| Some(crate::seed::page("user-trongateslegacy.html"));
         let got = import(&conn, &mut pages, &ctl, 1_794_400_100_000).unwrap();
-        assert!(got.signed_out && got.new == 0, "{got:?}");
+        assert!(got.session == Session::SignedOut && !got.unreadable && got.new == 0, "{got:?}");
         assert_eq!(db::bets(&conn).unwrap().len(), 13, "the bets read before stay");
-        assert_eq!(balance(&conn), Some(248_000), "and so does the balance");
+        assert_eq!(balance(&conn), Some(248_120), "and so does the balance");
+    }
+
+    /// The picks list since December 2026 names who you picked, not their side: the stored duel says which side was
+    /// whose, and a win's stake is Augur's own bet's. The seed's made-up bets, imported from either list, are the
+    /// same bets.
+    #[test]
+    fn the_new_picks_list_takes_its_sides_from_the_duels() {
+        let old = seeded();
+        let conn = crate::seed::store();
+        // the duels the old list's rows name (the three oldest had no link, and the new list's made-up 7001-7003
+        // aren't stored)
+        for b in db::bets(&old).unwrap().iter().filter(|b| b.duel_id.is_some()) {
+            conn.execute(
+                "INSERT OR IGNORE INTO duels (id, home_owner, away_owner, home_pal, away_pal, winner) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![b.duel_id.unwrap() as i64, b.home_owner, b.away_owner, b.home_pal, b.away_pal, b.winner],
+            )
+            .unwrap();
+        }
+        conn.execute("INSERT INTO auto_bets (side, amount, status, duel_id) VALUES ('home', 500, 'confirmed', 9020)", []).unwrap();
+        let stop = AtomicBool::new(false);
+        let ctl = Control { stop: &stop, busy: &|| false, progress: &|_| {} };
+        let mut pages = |n: u32, _: &mut Progress| {
+            Some(crate::seed::page(&if n == 1 { "own-profile.html".to_string() } else { format!("picks-new-page-{n}.html") }))
+        };
+        let got = import(&conn, &mut pages, &ctl, crate::seed::BETS_READ_AT).unwrap();
+        assert_eq!((got.session, got.unreadable, got.total, got.new, got.held), (Session::SignedIn, false, 13, 10, 3), "{got:?}");
+        let (new, was) = (db::bets(&conn).unwrap(), db::bets(&old).unwrap());
+        for b in &new {
+            let o = was.iter().find(|o| o.seq == b.seq).unwrap();
+            assert_eq!(
+                (&b.home_owner, &b.away_owner, &b.home_pal, &b.away_pal, &b.backed, &b.winner, b.result, b.duel_id),
+                (&o.home_owner, &o.away_owner, &o.home_pal, &o.away_pal, &o.backed, &o.winner, o.result, o.duel_id),
+                "bet {}",
+                b.seq
+            );
+            let stake = match b.result {
+                Some(r) if r < 0 => o.stake,
+                _ if b.duel_id == Some(9020) => 500,
+                _ => 0,
+            };
+            assert_eq!(b.stake, stake, "bet {}: a loss shows its stake, a win only Augur's own bet's", b.seq);
+        }
+        assert!(new.iter().all(|b| b.seq > 3), "the rows whose duel isn't stored wait");
+        assert_eq!(balance(&conn), Some(248_120));
+        assert_eq!(account_page(&conn).unwrap().0.titles_earned, Some((23, 52)));
+    }
+
+    /// A signed-in profile whose picks list Augur doesn't recognise: the site changed it, not the sign-in.
+    #[test]
+    fn a_picks_list_it_cant_read_isnt_an_expired_sign_in() {
+        let conn = seeded();
+        let stop = AtomicBool::new(false);
+        let ctl = Control { stop: &stop, busy: &|| false, progress: &|_| {} };
+        let changed = crate::seed::page("own-profile.html").replace("Picked <a", "You backed <a");
+        let mut pages = |_: u32, _: &mut Progress| Some(changed.clone());
+        let got = import(&conn, &mut pages, &ctl, 1_794_400_100_000).unwrap();
+        assert_eq!((got.session, got.unreadable, got.new), (Session::SignedIn, true, 0), "{got:?}");
+        assert_eq!(db::bets(&conn).unwrap().len(), 13, "the bets read before stay");
+        // and an error page says neither: the sign-in is left as it was
+        let mut pages = |_: u32, _: &mut Progress| Some("<html><body>Something went wrong</body></html>".to_string());
+        let got = import(&conn, &mut pages, &ctl, 1_794_400_100_000).unwrap();
+        assert_eq!((got.session, got.unreadable), (Session::Unknown, false));
     }
 
     /// A duel between two made-up owners' pals, fought `mins` after the seed's picks list was read.

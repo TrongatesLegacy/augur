@@ -13,6 +13,7 @@ pub mod backfill;
 pub mod bets;
 pub mod calls;
 pub mod db;
+pub mod health;
 pub mod history;
 pub mod kick;
 pub mod learn;

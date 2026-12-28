@@ -964,6 +964,7 @@ pub fn bets(conn: &Connection) -> Result<Vec<Pick>> {
             stake: r.get::<_, Option<i64>>(8)?.unwrap_or(0).max(0) as u64,
             result: r.get(9)?,
             ago: String::new(),
+            by_pick: false,
         })
     })?;
     Ok(rows.collect::<Rq<_>>()?)

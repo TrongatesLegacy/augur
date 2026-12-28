@@ -1,0 +1,8 @@
+# cargo audit's settings (the Quality check runs it).
+[advisories]
+ignore = [
+    # zbus (D-Bus) is only built on Linux, for notifications and single instance. The app ships for
+    # macOS and Windows only, so neither copy is in an installer. zbus 6 is on the fixed 6.9; zbus 5
+    # comes from Tauri's own plugins and has no fixed 5.x yet. Drop this once they move off it.
+    "RUSTSEC-2026-0724",
+]

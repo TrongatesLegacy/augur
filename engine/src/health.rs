@@ -254,7 +254,9 @@ pub fn check(account: Option<(&str, &str)>) -> Vec<Checked> {
             }
             pause();
             match site::pal_pages(slug, 1) {
-                Ok(p) => note(Reader::PalDuels, None, format!("{} duels on its first page", p.first().map_or(0, |p| site::duel_rows(p).len()))),
+                Ok(p) => {
+                    note(Reader::PalDuels, None, format!("{} duels on its first page", p.first().map_or(0, |p| site::duel_rows(p).len())))
+                }
                 Err(e) => note(Reader::PalDuels, None, e.to_string()),
             }
         }
@@ -281,21 +283,46 @@ pub fn check(account: Option<(&str, &str)>) -> Vec<Checked> {
                 return out;
             }
             let picks = site::parse_picks(&page);
-            note(Reader::Picks, Some(site::picks_shape(&page, picks.as_ref())), picks.map_or("unrecognised".into(), |p| format!("{} of {} picks", p.picks.len(), p.total)));
+            note(
+                Reader::Picks,
+                Some(site::picks_shape(&page, picks.as_ref())),
+                picks.map_or("unrecognised".into(), |p| format!("{} of {} picks", p.picks.len(), p.total)),
+            );
             let account = site::parse_account(&page);
             note(Reader::Profile, Some(site::account_shape(&account)), format!("{} panels", account.panels.len()));
             note(Reader::Titles, Some(site::titles_shape(&page, &account)), format!("{} groups", account.groups.len()));
             let own = site::parse_roster(&page);
             let shape = site::roster_shape(&page, &own);
-            note(Reader::OwnBox, Some(shape), format!("{} pals, {} with a reroll id", own.len(), own.iter().filter(|p| p.id.is_some()).count()));
+            note(
+                Reader::OwnBox,
+                Some(shape),
+                format!("{} pals, {} with a reroll id", own.len(), own.iter().filter(|p| p.id.is_some()).count()),
+            );
+            // the panel as the site's own page reads it when you open it: a read, not a roll
+            if let Some(id) = own.iter().find_map(|p| p.id.as_deref()) {
+                pause();
+                match site::reroll_panel(id, cookie) {
+                    Ok(p) => note(Reader::RerollPanel, Some(Shape::Read), format!("{} rolls shown", p.rolls.len())),
+                    Err(crate::Error::Parse(e)) => note(Reader::RerollPanel, Some(Shape::Unrecognised), e),
+                    Err(e) => note(Reader::RerollPanel, None, e.to_string()),
+                }
+            }
         }
         Err(e) => note(Reader::Picks, None, e.to_string()),
     }
     pause();
     match site::pet_and_hall(cookie) {
         Ok((pet, hall)) => {
-            note(Reader::Pet, Some(if pet.is_some() { Shape::Read } else { Shape::Unrecognised }), pet.map_or("unrecognised".into(), |p| p.name));
-            note(Reader::Hall, Some(if hall.is_some() { Shape::Read } else { Shape::Unrecognised }), hall.map_or("unrecognised".into(), |h| format!("{} of {} found", h.found, h.total)));
+            note(
+                Reader::Pet,
+                Some(if pet.is_some() { Shape::Read } else { Shape::Unrecognised }),
+                pet.map_or("unrecognised".into(), |p| p.name),
+            );
+            note(
+                Reader::Hall,
+                Some(if hall.is_some() { Shape::Read } else { Shape::Unrecognised }),
+                hall.map_or("unrecognised".into(), |h| format!("{} of {} found", h.found, h.total)),
+            );
         }
         Err(e) => note(Reader::Pet, None, e.to_string()),
     }

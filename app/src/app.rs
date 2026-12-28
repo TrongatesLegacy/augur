@@ -615,6 +615,9 @@ fn catch_up(app: &AppHandle, shared: &Shared) {
     progress(&Progress { phase: "done".into(), ..Default::default() });
 }
 
+/// How often the titles' group pages are read: titles change rarely, and it's a page a group.
+const TITLES_EVERY_MS: u64 = 6 * 3_600_000;
+
 /// Reads the developer's picks list (signed in) every 5 minutes and soon after each result: the first time all of it,
 /// a page at a time, pausing while a duel is up; afterwards only what's new.
 fn bets_loop(app: AppHandle, shared: Arc<Shared>) {
@@ -636,16 +639,26 @@ fn bets_loop(app: AppHandle, shared: Arc<Shared>) {
             let ctl = backfill::Control { stop: &shared.stop, busy: &busy, progress: &progress };
             let mut page = |n: u32, p: &mut Progress| pacer.get(&format!("{}/u/{user}?bp={n}", site::BASE), |b| b.to_string(), &ctl, p);
             let outcome = bets::import(&conn, &mut page, &ctl, now_ms());
-            // the picks list only shows signed in: reading it is how Augur knows the sign-in still works
+            // the page's header says whether the sign-in still works; a picks list Augur can't read is the site's
+            // change, not an expired sign-in, and a page that says neither leaves the sign-in as it was
             if let Ok(imp) = &outcome {
-                note_session(&app, &shared, imp.signed_out);
-            }
-            let outcome = outcome.and_then(|imp| {
-                if imp.signed_out {
-                    Err(augur_engine::Error::Parse("your PalDuels sign-in has expired: sign in again in Settings › Account".into()))
-                } else {
-                    Ok(imp)
+                match imp.session {
+                    site::Session::SignedIn => note_session(&app, &shared, false),
+                    site::Session::SignedOut => note_session(&app, &shared, true),
+                    site::Session::Unknown => {}
                 }
+            }
+            let outcome = outcome.and_then(|imp| match (imp.session, imp.unreadable) {
+                (site::Session::SignedOut, _) => {
+                    Err(augur_engine::Error::Parse("your PalDuels sign-in has expired: sign in again in Settings › Account".into()))
+                }
+                (site::Session::SignedIn, true) => Err(augur_engine::Error::Parse(
+                    "your picks list: palduels.com has changed it, and Augur doesn't recognise it yet (your sign-in still works)".into(),
+                )),
+                (site::Session::Unknown, _) => Err(augur_engine::Error::Parse(
+                    "your profile: palduels.com showed a page that's neither signed in nor out, so the sign-in is left as it was".into(),
+                )),
+                _ => Ok(imp),
             });
             // an auto bet the chat couldn't confirm is confirmed once your picks list shows it
             if outcome.is_ok() {
@@ -661,6 +674,19 @@ fn bets_loop(app: AppHandle, shared: Arc<Shared>) {
                 // the payouts are in: how each settled time call went, and anything the rule didn't foresee
                 for note in augur_engine::autobet::score_time_calls(&conn).unwrap_or_default() {
                     journal::line(&shared.dir, &note);
+                }
+            }
+            // your titles, a page a group since December 2026: at most every 6 hours
+            let titles_at: u64 = db::meta_get(&conn, "titles_pages_at").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
+            if outcome.is_ok() && now_ms().saturating_sub(titles_at) > TITLES_EVERY_MS {
+                if let Some(cookie) = pacer.cookie.as_deref() {
+                    let mut get = |key: &str| {
+                        std::thread::sleep(Duration::from_millis(1000));
+                        site::fetch_once(&format!("{}/u/{user}?tg={key}&bp=1", site::BASE), Some(cookie)).ok()
+                    };
+                    if bets::read_titles(&conn, &mut get).is_ok() {
+                        let _ = db::meta_set(&conn, "titles_pages_at", &now_ms().to_string());
+                    }
                 }
             }
             // your pet and Hall: two more pages, at most every 30 minutes
@@ -957,7 +983,7 @@ impl PanelReader {
 }
 
 /// Your account name and session, when signed in.
-fn signed_in(shared: &Shared) -> Option<(String, String)> {
+pub(crate) fn signed_in(shared: &Shared) -> Option<(String, String)> {
     let name = shared.db().ok().and_then(|c| db::meta_get(&c, "account").ok().flatten()).filter(|n| !n.is_empty())?;
     Some((name, secure::load(&shared.dir)?))
 }
@@ -1409,7 +1435,9 @@ pub fn run() {
             crate::stream::stream_shot,
             crate::autobet::auto_arm,
             crate::autobet::auto_cancel,
-            crate::autobet::auto_view
+            crate::autobet::auto_view,
+            crate::sitecheck::site_health,
+            crate::sitecheck::site_check
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -1506,6 +1534,8 @@ pub fn run() {
             std::thread::spawn(move || crate::autobet::auto_loop(h7, s7));
             let (h8, s8) = (app.handle().clone(), shared.clone());
             std::thread::spawn(move || crate::stream::stream_loop(h8, s8));
+            let (h9, s9) = (app.handle().clone(), shared.clone());
+            std::thread::spawn(move || crate::sitecheck::health_loop(h9, s9));
             let started = crate::updates::UpdateView::at_start(&shared);
             if let Some(from) = &started.updated_from {
                 notify(

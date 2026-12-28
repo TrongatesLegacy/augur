@@ -70,6 +70,8 @@ function notes(d, lead = '', stream = '') {
   });
   if (stream) out.push(stream);
   if (d.estimated && !d.stats_from.some((x) => x && x !== 'shown')) out.push('Some stats were hidden until the bell and guessed');
+  // palduels.com changed a page a lookup reads: the call went without it
+  if (d.missing?.length) out.push(`<span class="gold">Without ${esc(d.missing.join(', '))}</span>: palduels.com changed ${d.missing.length > 1 ? 'them' : 'it'}`);
   return out.length || lead ? `<div class="cnotes">${lead}${out.map((n) => `<span title="${esc(n.replace(/<[^>]+>/g, ''))}">${n}</span>`).join('')}</div>` : '';
 }
 

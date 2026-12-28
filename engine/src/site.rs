@@ -574,7 +574,10 @@ pub fn parse_moveset(page: &str) -> Vec<Move> {
 
 /// A species page, in either layout: the base stats were "Base HP" tiles, and since December 2026 read "Health 65".
 pub fn parse_species(page: &str, slug: &str) -> Species {
-    let tags = regex!(r#"(?s)<(?:div|p) class="(?:pal-hero-tags|ps-els)">(.*?)</(?:div|p)>"#).captures(page).map(|c| c[1].to_string()).unwrap_or_default();
+    let tags = regex!(r#"(?s)<(?:div|p) class="(?:pal-hero-tags|ps-els)">(.*?)</(?:div|p)>"#)
+        .captures(page)
+        .map(|c| c[1].to_string())
+        .unwrap_or_default();
     let stat = |old: &str, new: &str| {
         Regex::new(&format!(r#"<div class="stat-v">(\d+)</div><div class="stat-k">Base {old}</div>|<span>{new} (\d+)</span>"#))
             .unwrap()
@@ -1127,9 +1130,8 @@ impl Session {
 /// Signed out is a sign-in link with none of them. (Until December 2026 Augur went by the picks list alone, and
 /// the site's new profile page read as signed out.)
 pub fn session_of(page: &str) -> Session {
-    let signed_in = page.contains(r#"action="/logout""#)
-        || regex!(r##"href="/u/[^"#]+#balance""##).is_match(page)
-        || page.contains(r#"id="bets""#);
+    let signed_in =
+        page.contains(r#"action="/logout""#) || regex!(r##"href="/u/[^"#]+#balance""##).is_match(page) || page.contains(r#"id="bets""#);
     if signed_in {
         Session::SignedIn
     } else if page.contains(r#"href="/login"#) {
@@ -1480,7 +1482,13 @@ pub fn merge_titles(into: &mut AccountPage, from: &AccountPage) {
         }
         for t in g.titles.iter().filter(|t| t.earned) {
             if !into.titles.iter().any(|b| b.name == t.name) {
-                into.titles.push(TitleBadge { icon: t.icon.clone(), name: t.name.clone(), about: t.about.clone(), rare: false, times: None });
+                into.titles.push(TitleBadge {
+                    icon: t.icon.clone(),
+                    name: t.name.clone(),
+                    about: t.about.clone(),
+                    rare: false,
+                    times: None,
+                });
             }
         }
     }
@@ -1561,7 +1569,9 @@ fn profile_account(page: &str) -> AccountPage {
         (name, about, em)
     };
     let list = |class: &str| -> Vec<String> {
-        between(t, &format!(r#"<ul class="{class}">"#), &["</ul>"]).map(|u| u.split("<li").skip(1).map(str::to_string).collect()).unwrap_or_default()
+        between(t, &format!(r#"<ul class="{class}">"#), &["</ul>"])
+            .map(|u| u.split("<li").skip(1).map(str::to_string).collect())
+            .unwrap_or_default()
     };
     out.titles = list("pr-rare")
         .iter()
@@ -1577,7 +1587,13 @@ fn profile_account(page: &str) -> AccountPage {
                 .filter_map(|li| {
                     let (name, about, em) = item(li);
                     let c = regex!(r"([\d,]+) of ([\d,]+)").captures(&em)?;
-                    Some(Quest { icon: String::new(), name, have: c[1].replace(',', "").parse().ok()?, need: c[2].replace(',', "").parse().ok()?, about })
+                    Some(Quest {
+                        icon: String::new(),
+                        name,
+                        have: c[1].replace(',', "").parse().ok()?,
+                        need: c[2].replace(',', "").parse().ok()?,
+                        about,
+                    })
                 })
                 .collect()
         })
@@ -1606,7 +1622,8 @@ fn profile_account(page: &str) -> AccountPage {
         .iter()
         .filter_map(|li| {
             let key = regex!(r"[?&](?:amp;)?tg=([a-z0-9_-]+)").captures(li).map(|c| c[1].to_string())?;
-            let earned = regex!(r"<b>(\d+)<small>of (\d+)</small>").captures(li).and_then(|c| Some((c[1].parse().ok()?, c[2].parse().ok()?)));
+            let earned =
+                regex!(r"<b>(\d+)<small>of (\d+)</small>").captures(li).and_then(|c| Some((c[1].parse().ok()?, c[2].parse().ok()?)));
             let name = regex!(r"(?s)</span><b>(.*?)</b>").captures(li).map(|c| text(&c[1])).unwrap_or_else(|| key.clone());
             let current = li.contains(r#"aria-current="true""#);
             Some(TitleGroup { key, name, about: String::new(), earned, titles: if current { shown.clone() } else { vec![] } })
@@ -2290,7 +2307,10 @@ mod tests {
         assert_eq!((sp.pal.as_str(), sp.types.as_slice(), sp.power), ("Foxparks", &["fire".to_string()][..], Some(15)));
         assert_eq!((sp.base_hp, sp.base_atk, sp.base_def), (Some(65), Some(75), Some(70)));
         assert_eq!(sp.moves.len(), 8);
-        assert_eq!((sp.moves[0].name.as_str(), sp.moves[0].el.as_str(), sp.moves[0].power, sp.moves[0].lv), ("Ignis Blast", "fire", 40.0, 1));
+        assert_eq!(
+            (sp.moves[0].name.as_str(), sp.moves[0].el.as_str(), sp.moves[0].power, sp.moves[0].lv),
+            ("Ignis Blast", "fire", 40.0, 1)
+        );
         assert!(sp.moves.iter().any(|m| m.name == "Dragon Meteor" && m.el == "dragon" && m.power == 600.0 && m.lv == 70));
         assert_eq!(sp.owners.len(), 10);
         assert_eq!(species_shape(&sp), Shape::Read);
@@ -2303,11 +2323,17 @@ mod tests {
         let pals = parse_roster(&page("player-box.html"));
         assert_eq!(pals.len(), 12);
         let w = &pals[0];
-        assert_eq!((w.pal.as_str(), w.slug.as_str(), w.power, w.types.as_slice()), ("Warsect Terra", "warsect-terra", Some(71), &["ground".to_string()][..]));
+        assert_eq!(
+            (w.pal.as_str(), w.slug.as_str(), w.power, w.types.as_slice()),
+            ("Warsect Terra", "warsect-terra", Some(71), &["ground".to_string()][..])
+        );
         assert_eq!((w.stats["HP"], w.stats["ATK"], w.stats["DEF"]), ((7809.0, 64.0), (817.0, 100.0), (1111.0, 73.0)));
         assert!(w.passives.is_empty() && w.id.is_none(), "someone else's box: no reroll ids");
         let lapure = pals.iter().find(|p| p.pal == "Lapure Lux").unwrap();
-        assert_eq!((lapure.types.as_slice(), lapure.passives.as_slice()), (&["neutral".to_string(), "electric".to_string()][..], &["ATK +10%".to_string()][..]));
+        assert_eq!(
+            (lapure.types.as_slice(), lapure.passives.as_slice()),
+            (&["neutral".to_string(), "electric".to_string()][..], &["ATK +10%".to_string()][..])
+        );
         let vixy = pals.iter().find(|p| p.pal == "Vixy Noct").unwrap();
         assert_eq!((vixy.rerolls, vixy.born["HP"], vixy.born["ATK"], vixy.born["DEF"]), (1, 45.0, 3.0, 22.0));
         assert_eq!(vixy.passives, ["DEF +10%"], "kept the way the duel writes them");
@@ -2329,7 +2355,8 @@ mod tests {
         assert_eq!(session_of(&page("user-trongateslegacy.html")), Session::SignedOut);
         assert_eq!(session_of("<html><body>Something went wrong</body></html>"), Session::Unknown, "an error page says neither");
         // a redesigned picks list on a signed-in page: unrecognised, not signed out
-        let stripped = page("own-profile.html").replace(r#"<ol class="pr-pks">"#, r#"<div class="pk-new">"#).replace("Picked <a", "You backed <a");
+        let stripped =
+            page("own-profile.html").replace(r#"<ol class="pr-pks">"#, r#"<div class="pk-new">"#).replace("Picked <a", "You backed <a");
         assert_eq!(session_of(&stripped), Session::SignedIn);
         let picks = parse_picks(&stripped);
         assert!(picks.is_none(), "{picks:?}");
@@ -2367,7 +2394,7 @@ mod tests {
         let record = &a.panels[0];
         assert_eq!(record.stats[1], ("Wins".into(), "202".into(), "good".into()));
         assert_eq!(record.form.len(), 10);
-        assert_eq!(record.form[9], false, "oldest first: the page's newest (a loss) is last");
+        assert!(!record.form[9], "oldest first: the page's newest (a loss) is last");
         let pred = &a.panels[1];
         assert!(pred.stats.contains(&("Picks".into(), "13".into(), "".into())), "the older page's name for it");
         assert!(pred.stats.contains(&("Hit rate".into(), "69%".into(), "".into())));

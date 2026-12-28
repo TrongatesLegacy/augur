@@ -56,6 +56,9 @@ pub fn import(
     // the same page has the rest of your profile: kept for the You tab, with the other title groups' titles as last
     // read (the page shows one group's at a time)
     if let Some((stored, _)) = account_page(conn) {
+        if account.groups.is_empty() {
+            account.groups = stored.groups.clone();
+        }
         site::merge_titles(&mut account, &stored);
     }
     db::meta_set(conn, "account_page", &serde_json::to_string(&account)?)?;
@@ -96,6 +99,34 @@ pub fn import(
     link_unclipped(conn)?;
     db::meta_set(conn, "bets_synced_at", &now_ms.to_string())?;
     Ok(out)
+}
+
+/// Reads every group of your titles into the stored profile: since December 2026 the profile shows only the rarest
+/// and closest, and each group's titles are a page of their own (`?tg=<key>`), which `get(key)` returns. The import
+/// stores the profile first; this adds the groups to it. An older profile already has every title, and is left as
+/// it is.
+pub fn read_titles(conn: &Connection, get: &mut dyn FnMut(&str) -> Option<String>) -> Result<()> {
+    let Some((mut stored, _)) = account_page(conn) else { return Ok(()) };
+    // any group's page lists every group
+    let key = stored.groups.iter().map(|g| g.key.clone()).find(|k| !k.is_empty()).unwrap_or_else(|| "pit".into());
+    let page = get(&key).ok_or_else(|| Error::Net("your titles: the page didn't come".into()))?;
+    let mut all = site::parse_account(&page);
+    health::saw(Reader::Titles, site::titles_shape(&page, &all));
+    if all.groups.iter().all(|g| g.key.is_empty()) {
+        return Ok(());
+    }
+    let rest: Vec<String> = all.groups.iter().filter(|g| g.titles.is_empty()).map(|g| g.key.clone()).collect();
+    for key in rest {
+        if let Some(page) = get(&key) {
+            let group = site::parse_account(&page);
+            site::merge_titles(&mut all, &group);
+        }
+    }
+    stored.groups = all.groups.clone();
+    site::merge_titles(&mut stored, &all);
+    stored.titles_earned = stored.titles_earned.or(all.titles_earned);
+    db::meta_set(conn, "account_page", &serde_json::to_string(&stored)?)?;
+    Ok(())
 }
 
 /// Gives rows read from the list by pick (`Pick::by_pick`, since December 2026) their sides and pals from the
@@ -150,7 +181,17 @@ pub fn orient(conn: &Connection, picks: Vec<Pick>) -> Result<(Vec<Pick>, usize)>
             _ if picked_home => (p.home_pal.clone(), p.away_pal.clone()),
             _ => (p.away_pal.clone(), p.home_pal.clone()),
         };
-        out.push(Pick { home_owner: home, away_owner: away, home_pal, away_pal, backed: backed.into(), winner, stake, by_pick: false, ..p });
+        out.push(Pick {
+            home_owner: home,
+            away_owner: away,
+            home_pal,
+            away_pal,
+            backed: backed.into(),
+            winner,
+            stake,
+            by_pick: false,
+            ..p
+        });
     }
     Ok((out, held))
 }
@@ -569,6 +610,37 @@ mod tests {
         assert!(new.iter().all(|b| b.seq > 3), "the rows whose duel isn't stored wait");
         assert_eq!(balance(&conn), Some(248_120));
         assert_eq!(account_page(&conn).unwrap().0.titles_earned, Some((23, 52)));
+    }
+
+    /// Every group's titles, a page each, end up in the stored profile, and the next picks read keeps them.
+    #[test]
+    fn every_title_group_is_read_and_kept() {
+        let conn = crate::seed::store();
+        let stop = AtomicBool::new(false);
+        let ctl = Control { stop: &stop, busy: &|| false, progress: &|_| {} };
+        let mut pages = |n: u32, _: &mut Progress| {
+            Some(crate::seed::page(&if n == 1 { "own-profile.html".to_string() } else { format!("picks-new-page-{n}.html") }))
+        };
+        import(&conn, &mut pages, &ctl, crate::seed::BETS_READ_AT).unwrap();
+        let groups = crate::seed::page("own-titles.html");
+        let asked = std::cell::RefCell::new(vec![]);
+        // each group's page: the saved one, as if it were showing that group
+        let mut get = |key: &str| {
+            asked.borrow_mut().push(key.to_string());
+            Some(
+                groups
+                    .replace(r#" aria-current="true""#, "")
+                    .replace(&format!(r#"tg={key}&amp;bp=1#titles">"#), &format!(r#"tg={key}&amp;bp=1#titles" aria-current="true">"#)),
+            )
+        };
+        read_titles(&conn, &mut get).unwrap();
+        assert_eq!(asked.borrow().len(), 7, "a page a group: {:?}", asked.borrow());
+        let (a, _) = account_page(&conn).unwrap();
+        assert_eq!(a.groups.len(), 7);
+        assert!(a.groups.iter().all(|g| g.titles.len() == 9), "each group's list, from its own page");
+        assert_eq!(a.panels.len(), 3, "the rest of the profile stays");
+        import(&conn, &mut pages, &ctl, crate::seed::BETS_READ_AT + 300_000).unwrap();
+        assert_eq!(account_page(&conn).unwrap().0.groups.len(), 7, "the next picks read keeps the groups");
     }
 
     /// A signed-in profile whose picks list Augur doesn't recognise: the site changed it, not the sign-in.

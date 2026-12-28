@@ -159,11 +159,26 @@ function sessionLine(acct, importing) {
   return `Signed in${who}${importing === false ? ' (not checked: Augur checks it when it reads your picks, which is off)' : ' (checking…)'}. `;
 }
 
-function account(s, acct) {
+// what Augur's readers made of palduels.com's pages this run (the engine's `health`): any it no longer recognises,
+// since when and what goes without; the site check reads one page of each kind daily, or now
+function siteLine(list) {
+  const seen = list || [];
+  const broken = seen.filter((r) => r.broken_since);
+  if (broken.length)
+    return broken
+      .map((r) => `<span class="bad"><b>Changed</b>: ${esc(r.page)}, since ${esc(ago(r.broken_since))}. Affects ${esc(r.used_for)}.</span>`)
+      .join('<br>');
+  if (!seen.length) return 'Not read yet this run: Augur checks them once a day.';
+  const read = seen.filter((r) => r.ok_at);
+  return `<span class="ok">All recognised</span>: ${fmt(read.length)} kinds of page read this run. Augur checks them once a day.`;
+}
+
+function account(s, acct, site) {
   return `<div class="sg">
     <div class="panel"><div class="ph"><h3>PalDuels</h3><span>optional</span></div>
       ${row('Sign-in', `${sessionLine(acct, s.import_bets)}Reads your picks, balance and pal box. It never picks for you unless you turn on Auto bet, and spends credits only on a reroll you confirm in You › Pals.`, acct.signed_in ? `<div class="srbtns">${acct.session === 'expired' ? '<button class="btn" id="si">Sign in again</button>' : ''}<button class="btn ghost" id="so">Sign out</button></div>` : '<button class="btn" id="si">Sign in</button>')}
-      ${row('Your Kick name', 'for your pal box and rivals; public, no sign-in needed', `<input type="text" data-n="kick_name" value="${esc(s.kick_name)}" placeholder="TrongatesLegacy">`)}</div>
+      ${row('Your Kick name', 'for your pal box and rivals; public, no sign-in needed', `<input type="text" data-n="kick_name" value="${esc(s.kick_name)}" placeholder="TrongatesLegacy">`)}
+      ${row('Pages Augur reads', siteLine(site), '<button class="btn ghost" id="sitecheck">Check now</button>')}</div>
     <div class="panel"><div class="ph"><h3>Kept safe</h3></div><div class="small lh">
       The sign-in saves only the site's session cookie, never your password, encrypted with ${navigator.userAgent.includes('Windows') ? 'Windows (DPAPI)' : 'your Mac’s Keychain'}. It stays on this computer: sync doesn’t carry it, so sign in once on each.</div></div>
   </div>`;
@@ -337,7 +352,7 @@ export async function render(app) {
   ]);
   if (state.tab !== 'settings' || state.settingsPage !== page) return;
   const tabs = `<div class="seg ml">${PAGES.map(([k, l]) => `<button class="${page === k ? 'on' : ''}" data-page="${k}">${l}</button>`).join('')}</div>`;
-  const body = { general: () => general(s, about, state.live), staking: () => staking(s, preview), chat: () => chat(s, state.live), model: () => modelPage(s), account: () => account(s, acct), autobet: () => autobetPage(s, av), timecall: () => timeCallPage(s, av), sync: () => syncPage(sync, state.syncFlash), updates: () => updates(s, upd) }[page]();
+  const body = { general: () => general(s, about, state.live), staking: () => staking(s, preview), chat: () => chat(s, state.live), model: () => modelPage(s), account: () => account(s, acct, state.site), autobet: () => autobetPage(s, av), timecall: () => timeCallPage(s, av), sync: () => syncPage(sync, state.syncFlash), updates: () => updates(s, upd) }[page]();
   main.innerHTML = header('Settings', tabs) + body;
   state.syncFlash = null;
 
@@ -411,6 +426,16 @@ export async function render(app) {
     };
   });
   document.getElementById('si')?.addEventListener('click', () => invoke('sign_in'));
+  document.getElementById('sitecheck')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = 'Checking…';
+    const done = await invoke('site_check').catch((err) => (app.flash(err), null));
+    if (done) {
+      const changed = done.filter((c) => c.shape === 'unrecognised').map((c) => c.reader);
+      app.flash(changed.length ? `palduels.com changed ${changed.length} kind${changed.length > 1 ? 's' : ''} of page` : 'Every page checked reads as Augur expects');
+    }
+    render(app);
+  });
   // Auto bet
   main.querySelectorAll('[data-ab]').forEach((b) => (b.onclick = () => (flip(b, s.auto_bet, b.dataset.ab), save(true))));
   main.querySelectorAll('[data-abn]').forEach((input) => {

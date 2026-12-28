@@ -1,7 +1,7 @@
 //! `augur <command>`: the engine from the command line, sharing the app's data folder. The Claude skills use this.
 
 use crate::settings::{self, AppSettings};
-use augur_engine::{autobet, backfill, bets, calls, db, history, learn, model, predict, revisions, rusqlite, site, stake};
+use augur_engine::{autobet, backfill, bets, calls, db, health, history, learn, model, predict, revisions, rusqlite, site, stake};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -67,6 +67,14 @@ pub enum Command {
     Bets,
     /// Where the data lives and how much of it there is.
     Status,
+    /// Read one page of each kind Augur reads from palduels.com and say which it no longer recognises (about a dozen
+    /// pages, a second or so apart). Changes nothing.
+    SiteCheck {
+        /// your own pages too, with the app's sign-in: it's in the Keychain (or DPAPI), which may ask to let this
+        /// copy of Augur read it
+        #[arg(long)]
+        signed_in: bool,
+    },
 }
 
 pub fn run(cli: Cli) -> CliResult {
@@ -217,6 +225,13 @@ pub fn run(cli: Cli) -> CliResult {
                 odds.rate,
                 if odds.wins > 0 { format!("median of {} wins", odds.wins) } else { "assumed".into() }
             );
+            Ok(())
+        }
+        Command::SiteCheck { signed_in } => {
+            let user = db::meta_get(&conn, "account")?.filter(|u| !u.is_empty() && signed_in);
+            let account = user.and_then(|u| Some((u, crate::secure::load(&dir)?)));
+            let checked = health::check(account.as_ref().map(|(u, c)| (u.as_str(), c.as_str())));
+            println!("{}", health::report(&checked));
             Ok(())
         }
         Command::Status => {

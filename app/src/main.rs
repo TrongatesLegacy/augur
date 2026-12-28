@@ -7,6 +7,7 @@ mod cli;
 mod journal;
 mod secure;
 mod settings;
+mod sitecheck;
 mod stream;
 mod sync;
 mod updates;

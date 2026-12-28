@@ -59,7 +59,7 @@ function render() {
   const u = state.update;
   const upd = u?.latest && u.ready ? `<div class="tup"><span>✦ Augur <b>${esc(u.latest.version)}</b> is ready</span><button id="tu">${u.installing ? 'Restarting…' : 'Restart to update'}</button></div>` : '';
   const foot = upd + `<div class="ft"><span>Today <b>${fmt(today[0])}/${fmt(today[1])}</b>${today[1] ? ` · ${pct(today[0] / today[1])}` : ''}${profit == null ? '' : ` · <b class="${profit >= 0 ? 'ok' : 'bad'}">${signed(profit)}</b>`}</span><span class="fb"><button id="open">Open Augur ›</button><button id="quit" class="qt" title="Quit Augur" aria-label="Quit Augur"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></span></div>`;
-  const card = sessionCard(state.account) + autoCard(state.auto);
+  const card = sessionCard(state.account) + siteCard(state.site) + autoCard(state.auto);
   if (!p) {
     el.innerHTML = quiet(view, card) + foot;
   } else {
@@ -89,6 +89,7 @@ function render() {
   document.getElementById('open').onclick = () => invoke('open_window', { tab: 'live' });
   document.getElementById('afix')?.addEventListener('click', () => invoke('open_window', { tab: 'autobet' }));
   document.getElementById('sfix')?.addEventListener('click', () => invoke('sign_in'));
+  document.getElementById('sitefix')?.addEventListener('click', () => invoke('open_window', { tab: 'account' }));
   document.getElementById('tu')?.addEventListener('click', (e) => {
     e.target.disabled = true;
     invoke('update_install');
@@ -101,6 +102,13 @@ function render() {
 function sessionCard(a) {
   if (!a?.signed_in || a.session !== 'expired') return '';
   return `<div class="acard bad"><span class="ai">⚠</span><div><b>PalDuels sign-in expired</b><small>Your bets, balance, pool and pal box have stopped updating.</small></div><button id="sfix">Sign in</button></div>`;
+}
+
+// palduels.com changed pages Augur reads: a gold card naming them, with Details (Settings › Account)
+function siteCard(list) {
+  const broken = (list || []).filter((r) => r.broken_since);
+  if (!broken.length) return '';
+  return `<div class="acard"><span class="ai">⚠</span><div><b>palduels.com changed ${broken.length > 1 ? `${broken.length} pages` : esc(broken[0].page)}</b><small>${esc(broken.map((r) => r.used_for).join('; '))}</small></div><button id="sitefix">Details</button></div>`;
 }
 
 // armed, a card under the header: what auto betting is waiting for, or (red, with Fix) why it can't bet
@@ -135,11 +143,16 @@ listen('live', (v) => {
   state.view = v;
   render();
 });
+listen('site_health', (list) => {
+  state.site = list;
+  render();
+});
 state.settings = await invoke('get_settings');
 state.view = await invoke('live');
 state.update = await invoke('update_view');
 state.auto = await invoke('auto_view').catch(() => null);
 state.account = await invoke('account').catch(() => null);
+state.site = await invoke('site_health').catch(() => []);
 render();
 keepRingsFitted();
 // for the headless UI tests

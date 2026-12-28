@@ -118,8 +118,8 @@ listen('live', (v) => {
   showWelcome(v);
   if (app.state.tab === 'live') live.render(app);
 });
-// "autobet" (the popover's Fix): Settings › Auto bet
-listen('navigate', (tab) => (tab === 'autobet' ? ((app.state.settingsPage = 'autobet'), app.show('settings')) : app.show(tab)));
+// "autobet" (the popover's Fix): Settings › Auto bet; "account" (its Details on a changed page): Settings › Account
+listen('navigate', (tab) => (['autobet', 'account'].includes(tab) ? ((app.state.settingsPage = tab), app.show('settings')) : app.show(tab)));
 // auto betting: Live's column follows what it's doing; Settings › Auto bet follows the sign-in
 listen('autobet', (v) => {
   app.state.auto = v;
@@ -218,7 +218,7 @@ function bars() {
 function showSession(a) {
   app.state.account = a;
   const expired = !!(a?.signed_in && a.session === 'expired');
-  gear.classList.toggle('dot-bad', expired);
+  gearDot();
   let bar = document.getElementById('sessbar');
   if (!expired) return bar?.remove();
   if (!bar) {
@@ -230,6 +230,38 @@ function showSession(a) {
     <button class="btn sm" id="sessgo">Sign in again</button>`;
   bar.querySelector('#sessgo').onclick = () => invoke('sign_in').catch((e) => app.flash(e));
 }
+// a red dot on Settings while the sign-in has expired or palduels.com has changed a page Augur reads
+function gearDot() {
+  const a = app.state.account;
+  gear.classList.toggle('dot-bad', !!(a?.signed_in && a.session === 'expired') || (app.state.site || []).some((r) => r.broken_since));
+}
+
+// palduels.com changed pages Augur reads (the engine's `health`): a gold bar over every tab naming them and what
+// goes without, until each reads again. The pages it couldn't read used to come back empty, which looked like
+// "nothing there".
+function showSite(list) {
+  app.state.site = list || [];
+  gearDot();
+  const broken = app.state.site.filter((r) => r.broken_since);
+  let bar = document.getElementById('sitebar');
+  if (!broken.length) return bar?.remove();
+  if (!bar) {
+    bar = Object.assign(document.createElement('div'), { id: 'sitebar', className: 'upbar site' });
+    bar.setAttribute('role', 'status');
+    bars().prepend(bar);
+  }
+  const since = Math.min(...broken.map((r) => r.broken_since));
+  bar.innerHTML = `<span class="ui-g">!</span><div><b>palduels.com changed ${broken.length > 1 ? `${broken.length} pages` : esc(broken[0].page)} Augur reads</b><small>Since ${esc(ago(since))}. Going without: ${esc(broken.map((r) => r.used_for).join('; '))}</small></div>
+    <button class="btn sm ghost" id="sitego">Details</button>`;
+  bar.querySelector('#sitego').onclick = () => {
+    app.state.settingsPage = 'account';
+    app.show('settings');
+  };
+}
+listen('site_health', (list) => {
+  showSite(list);
+  if (app.state.tab === 'settings') settings.render(app);
+});
 listen('session', (a) => {
   showSession(a);
   showYou(!!a?.signed_in);
@@ -260,6 +292,7 @@ showWelcome(app.state.live);
 const acct = await invoke('account');
 showYou(acct.signed_in);
 showSession(acct);
+showSite(await invoke('site_health').catch(() => []));
 showUpdate(await invoke('update_view'));
 await app.show('live');
 // numbers in rings keep clear of the ring in whatever font draws them

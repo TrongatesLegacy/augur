@@ -2,6 +2,7 @@
 //! players. The site rate-limits bursts (HTTP 429), so `fetch` backs off and callers keep parallel fetches low.
 
 pub use crate::error::{Error, Result};
+use crate::health::{self, Reader, Shape};
 use crate::model::{Move, PalRank, StatLine};
 use regex::Regex;
 use serde::de::DeserializeOwned;
@@ -369,7 +370,31 @@ impl DuelRow {
     }
 }
 
+/// A page's list of duels: the rivalry page's (and, before December 2026, a pal page's) rows with both sides, or
+/// a pal page's own list. A pal page's row names both sides only when the duel has a clip; without one it says this
+/// pal beat (or lost to) the other and whose each was, but not which side was home (`side` is "" for both, and the
+/// pal's own side comes first).
 pub fn duel_rows(page: &str) -> Vec<DuelRow> {
+    let rows = listed_rows(page);
+    if rows.is_empty() {
+        pal_page_rows(page)
+    } else {
+        rows
+    }
+}
+
+/// What a duel list made of its page: duel links with no rows read is a list Augur no longer recognises.
+pub fn duel_rows_shape(page: &str, rows: &[DuelRow]) -> Shape {
+    if !rows.is_empty() {
+        Shape::Read
+    } else if regex!(r#"href="/duel/\d+""#).is_match(page) {
+        Shape::Unrecognised
+    } else {
+        Shape::Empty
+    }
+}
+
+fn listed_rows(page: &str) -> Vec<DuelRow> {
     regex!(r#"(?s)<li class="dl-row">(.*?)</li>"#)
         .captures_iter(page)
         .filter_map(|row| {
@@ -385,6 +410,43 @@ pub fn duel_rows(page: &str) -> Vec<DuelRow> {
             let id = regex!(r"/duel/(\d+)").captures(row).and_then(|c| c[1].parse().ok());
             let [a, b]: [RowSide; 2] = sides.try_into().ok()?;
             Some(DuelRow { id, when, sides: [a, b] })
+        })
+        .collect()
+}
+
+/// A pal page's "Last duels" (since December 2026): one `<li class="is-won">` or `is-lost` per duel, for this pal.
+fn pal_page_rows(page: &str) -> Vec<DuelRow> {
+    let Some(list) = between(page, r#"id="duels""#, &["</section>"]) else { return vec![] };
+    let me = regex!(r"(?s)<h1[^>]*>(.*?)</h1>").captures(page).map(|c| text(&c[1])).unwrap_or_default();
+    list.split(r#"<li class="is-"#)
+        .skip(1)
+        .filter_map(|row| {
+            let won = match row.split(['"', ' ']).next() {
+                Some("won") => true,
+                Some("lost") => false,
+                _ => return None,
+            };
+            let id = regex!(r#"href="/duel/(\d+)""#).captures(row).and_then(|c| c[1].parse().ok());
+            let when = regex!(r#"(?s)<span class="pr-ago"[^>]*>(.*?)</span>"#).captures(row).map(|c| squash(&c[1])).unwrap_or_default();
+            // the clip's card names each side
+            let clipped: Vec<RowSide> = regex!(r#"(?s)<span class="clip-side clip-(home|away) is-(won|lost)">.*?<a class="clip-who"[^>]*>(.*?)</a>.*?<a class="clip-pal"[^>]*>(.*?)</a>"#)
+                .captures_iter(row)
+                .map(|c| RowSide { side: c[1].into(), won: &c[2] == "won", owner: text(&c[3]), pal: text(&c[4]) })
+                .collect();
+            if let Ok(sides) = <[RowSide; 2]>::try_from(clipped) {
+                return Some(DuelRow { id, when, sides });
+            }
+            let other = regex!(r"(?s)(?:beat|lost to) <b>(.*?)</b>").captures(row).map(|c| text(&c[1]))?;
+            let owners: Vec<String> = regex!(r#"(?s)<a class="hm-who"[^>]*>(.*?)</a>"#).captures_iter(row).map(|c| text(&c[1])).collect();
+            let [mine, theirs] = <[String; 2]>::try_from(owners).ok()?;
+            Some(DuelRow {
+                id,
+                when,
+                sides: [
+                    RowSide { side: String::new(), won, owner: mine, pal: me.clone() },
+                    RowSide { side: String::new(), won: !won, owner: theirs, pal: other },
+                ],
+            })
         })
         .collect()
 }
@@ -414,7 +476,10 @@ pub fn parse_rivalry(page: &str) -> Rivalry {
 }
 
 pub fn owner_rivalry(home_key: &str, away_key: &str) -> Result<Rivalry> {
-    Ok(parse_rivalry(&fetch(&format!("{BASE}/vs/{home_key}/{away_key}"))?))
+    let page = fetch(&format!("{BASE}/vs/{home_key}/{away_key}"))?;
+    let r = parse_rivalry(&page);
+    health::saw(Reader::Rivalry, duel_rows_shape(&page, &r.meetings));
+    Ok(r)
 }
 
 /// Every duel list page for a species (/pal/<slug>?p=N), up to max_pages.
@@ -425,15 +490,30 @@ pub fn pal_pages(slug: &str, max_pages: usize) -> Result<Vec<String>> {
 /// `pal_pages`, stopping at `deadline` with the pages it has by then.
 pub fn pal_pages_by(slug: &str, max_pages: usize, deadline: Option<std::time::Instant>) -> Result<Vec<String>> {
     let first = fetch(&format!("{BASE}/pal/{slug}?p=1"))?;
-    let pages = regex!(r"Page \d+ of (\d+)").captures(&first).and_then(|c| c[1].parse::<usize>().ok()).unwrap_or(1).min(max_pages);
+    health::saw(Reader::PalDuels, duel_rows_shape(&first, &duel_rows(&first)));
     let mut out = vec![first];
-    for n in 2..=pages {
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+    for n in 2..=max_pages {
+        if !out.last().is_some_and(|p| more_pages(p)) || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             break;
         }
         out.push(fetch(&format!("{BASE}/pal/{slug}?p={n}"))?);
     }
     Ok(out)
+}
+
+/// Whether a paged list goes on past this page: "Page 2 of 5", or (since December 2026) an "Older" link.
+fn more_pages(page: &str) -> bool {
+    match regex!(r"Page (\d+) of (\d+)").captures(page) {
+        Some(c) => c[1].parse::<u32>().ok() < c[2].parse::<u32>().ok(),
+        None => page.contains(r#"data-pg="next""#),
+    }
+}
+
+/// A pager's "11 to 20 of 46".
+fn pager(page: &str) -> Option<(u64, u64, u64)> {
+    let c = regex!(r"([\d,]+) to ([\d,]+) of ([\d,]+)").captures(page)?;
+    let n = |i: usize| c[i].replace(',', "").parse::<u64>().ok();
+    Some((n(1)?, n(2)?, n(3)?))
 }
 
 // --- species pages (/pal/<slug>) ---
@@ -452,8 +532,9 @@ pub struct Species {
     pub owners: Vec<String>,
 }
 
+/// A species' moves: "What it learns" (since December 2026), or the older move list.
 pub fn parse_moveset(page: &str) -> Vec<Move> {
-    regex!(r#"(?s)<li class="mv-r[^"]*">(.*?)</li>"#) // the strongest move is "mv-r is-fin"
+    let listed: Vec<Move> = regex!(r#"(?s)<li class="mv-r[^"]*">(.*?)</li>"#) // the strongest move is "mv-r is-fin"
         .captures_iter(page)
         .filter_map(|c| {
             let li = &c[1];
@@ -470,33 +551,66 @@ pub fn parse_moveset(page: &str) -> Vec<Move> {
                 hit: 1.0,
             })
         })
+        .collect();
+    if !listed.is_empty() {
+        return listed;
+    }
+    let Some(sect) = between(page, r#"id="moves""#, &["</section>"]) else { return vec![] };
+    sect.split("<li")
+        .skip(1)
+        .filter_map(|li| {
+            let name = regex!(r"(?s)<b>(.*?)</b>").captures(li)?;
+            let power = regex!(r"(?s)<strong>(\d+)</strong>\s*power").captures(li)?;
+            Some(Move {
+                name: text(&name[1]),
+                power: power[1].parse().unwrap_or(0.0),
+                el: regex!(r"/elements/([a-z]+)\.png").captures(li).map(|e| e[1].to_string()).unwrap_or_else(|| "neutral".into()),
+                lv: regex!(r"Level (\d+)").captures(li).and_then(|l| l[1].parse().ok()).unwrap_or(1),
+                hit: 1.0,
+            })
+        })
         .collect()
 }
 
+/// A species page, in either layout: the base stats were "Base HP" tiles, and since December 2026 read "Health 65".
 pub fn parse_species(page: &str, slug: &str) -> Species {
-    let hero = regex!(r#"(?s)<div class="pal-hero-tags">(.*?)</div>"#).captures(page).map(|c| c[1].to_string()).unwrap_or_default();
-    let stat = |k: &str| {
-        Regex::new(&format!(r#"<div class="stat-v">(\d+)</div><div class="stat-k">Base {k}</div>"#))
+    let tags = regex!(r#"(?s)<(?:div|p) class="(?:pal-hero-tags|ps-els)">(.*?)</(?:div|p)>"#)
+        .captures(page)
+        .map(|c| c[1].to_string())
+        .unwrap_or_default();
+    let stat = |old: &str, new: &str| {
+        Regex::new(&format!(r#"<div class="stat-v">(\d+)</div><div class="stat-k">Base {old}</div>|<span>{new} (\d+)</span>"#))
             .unwrap()
             .captures(page)
-            .and_then(|c| c[1].parse().ok())
+            .and_then(|c| c.get(1).or(c.get(2))?.as_str().parse().ok())
     };
-    let owners_sect = between(page, "<h2>Who owns one", &["<h2>"]).unwrap_or("");
+    let owners_sect = between(page, "<h2>Who owns one", &["<h2>", "</section>"]).unwrap_or("");
     Species {
-        pal: regex!(r"(?s)<h1>(.*?)</h1>").captures(page).map(|c| text(&c[1])).unwrap_or_else(|| slug.into()),
+        pal: regex!(r"(?s)<h1[^>]*>(.*?)</h1>").captures(page).map(|c| text(&c[1])).unwrap_or_else(|| slug.into()),
         slug: slug.into(),
-        types: regex!(r"elements/([a-z]+)\.png").captures_iter(&hero).map(|c| c[1].to_string()).collect(),
-        power: regex!(r"Power (\d+) out of 100").captures(page).and_then(|c| c[1].parse().ok()),
-        base_hp: stat("HP"),
-        base_atk: stat("attack"),
-        base_def: stat("defence"),
+        types: regex!(r"elements/([a-z]+)\.png").captures_iter(&tags).map(|c| c[1].to_string()).collect(),
+        power: regex!(r"Power (?:<b>)?(\d+)(?:</b>)? (?:out )?of 100").captures(page).and_then(|c| c[1].parse().ok()),
+        base_hp: stat("HP", "Health"),
+        base_atk: stat("attack", "Attack"),
+        base_def: stat("defence", "Defen[cs]e"),
         moves: parse_moveset(page),
-        owners: regex!(r#"href="/u/[^"]+"[^>]*>([^<]+)</a>"#).captures_iter(owners_sect).map(|c| text(&c[1])).collect(),
+        owners: regex!(r#"(?s)href="/u/[^"]+"[^>]*>(.*?)</a>"#).captures_iter(owners_sect).map(|c| text(&c[1])).collect(),
+    }
+}
+
+/// Every species page has its base stats and moves: one without them is a page Augur no longer recognises.
+pub fn species_shape(sp: &Species) -> Shape {
+    if sp.base_hp.is_some() && !sp.moves.is_empty() && !sp.types.is_empty() {
+        Shape::Read
+    } else {
+        Shape::Unrecognised
     }
 }
 
 pub fn species(slug: &str) -> Result<Species> {
-    Ok(parse_species(&fetch(&format!("{BASE}/pal/{slug}"))?, slug))
+    let sp = parse_species(&fetch(&format!("{BASE}/pal/{slug}"))?, slug);
+    health::saw(Reader::Species, species_shape(&sp));
+    Ok(sp)
 }
 
 /// Every species' page slug, from /pals.
@@ -505,6 +619,8 @@ pub fn species_slugs() -> Result<Vec<String>> {
     let mut slugs: Vec<String> = regex!(r#"href="/pal/([a-z0-9-]+)""#).captures_iter(&page).map(|c| c[1].to_string()).collect();
     slugs.sort();
     slugs.dedup();
+    // hundreds of species: a handful of links is the page's menu, not its list
+    health::saw(Reader::SpeciesList, if slugs.len() > 50 { Shape::Read } else { Shape::Unrecognised });
     Ok(slugs)
 }
 
@@ -639,7 +755,18 @@ pub fn parse_duel(page: &str) -> Duel {
 }
 
 pub fn duel(id: u64) -> Result<Duel> {
-    Ok(parse_duel(&fetch(&format!("{BASE}/duel/{id}?show=1"))?))
+    let d = parse_duel(&fetch(&format!("{BASE}/duel/{id}?show=1"))?);
+    health::saw(Reader::DuelPage, duel_shape(&d));
+    Ok(d)
+}
+
+/// A duel page always names its owners and pals: one without them is a page Augur no longer recognises.
+pub fn duel_shape(d: &Duel) -> Shape {
+    if d.home_owner.is_some() && d.away_owner.is_some() && d.home_pal.is_some() && d.away_pal.is_some() {
+        Shape::Read
+    } else {
+        Shape::Unrecognised
+    }
 }
 
 // --- players (/u/<name>) ---
@@ -664,11 +791,11 @@ pub struct BoxPal {
     pub alpha: bool,
 }
 
-/// A player's pal box from their profile page. Your own page, signed in, also has each pal's reroll panel (a
-/// section inside the box's), so the box runs to the next page section rather than the first `</section>`.
+/// A player's pal box from their profile page, in either layout. Your own page, signed in, also has each pal's reroll
+/// panel (a section inside each card), so a card runs to the next card rather than the first `</section>`.
 pub fn parse_roster(page: &str) -> Vec<BoxPal> {
     let start = r#"<section class="sect" id="pals">"#;
-    let Some(sect) = between(page, start, &[r#"<section class="sect""#, "</main>", "<footer"]) else { return vec![] };
+    let Some(sect) = between(page, start, &[r#"<section class="sect""#, "</main>", "<footer"]) else { return box_cards(page) };
     regex!(r#"(?s)<article class="pal[^"]*"([^>]*)>(.*?)</article>"#)
         .captures_iter(sect)
         .filter_map(|c| {
@@ -703,13 +830,90 @@ pub fn parse_roster(page: &str) -> Vec<BoxPal> {
         .collect()
 }
 
+/// The box as cards (since December 2026): `<section class="pr-card" id="pal-N">`, a pal each. The cards don't show a
+/// tier; the passives read "Defense +10%" and are kept the way the older box (and the duel) wrote them, "DEF +10%".
+fn box_cards(page: &str) -> Vec<BoxPal> {
+    let starts: Vec<usize> = regex!(r#"<section class="pr-card[^"]*" id="pal-\d+""#).find_iter(page).map(|m| m.start()).collect();
+    fn short(k: &str) -> &str {
+        match k {
+            "Health" => "HP",
+            "Attack" => "ATK",
+            "Defense" | "Defence" => "DEF",
+            other => other,
+        }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &at)| {
+            let end = starts.get(i + 1).copied().unwrap_or_else(|| {
+                // the last card runs to whatever section follows the box
+                regex!(r#"<section class="pr-[a-z]+(?: hm-in)?" id="(?:moments|rivals|duels|titles|badges|picks|bets)""#)
+                    .find_at(page, at)
+                    .map_or(page.len(), |m| m.start())
+            });
+            let a = &page[at..end];
+            let name = regex!(r#"(?s)<h3><a href="/pal/([^"]+)">(.*?)</a></h3>"#).captures(a)?;
+            let kind = regex!(r"<p>([A-Za-z ]+), power (\d+)</p>").captures(a);
+            Some(BoxPal {
+                id: regex!(r#"data-rr-card="([^"]+)""#).captures(a).map(|m| m[1].to_string()),
+                slug: name[1].to_string(),
+                pal: text(&name[2]),
+                tier: String::new(),
+                power: kind.as_ref().and_then(|k| k[2].parse().ok()),
+                types: kind.as_ref().map(|k| k[1].split(" and ").map(|t| t.trim().to_lowercase()).collect()).unwrap_or_default(),
+                stats: regex!(r#"(?s)<dt>(Health|Attack|Defen[cs]e)</dt><dd>.*?<b>(\d+)</b><small>([\d,]+)</small>"#)
+                    .captures_iter(a)
+                    .map(|s| (short(&s[1]).to_string(), (s[3].replace(',', "").parse().unwrap_or(0.0), s[2].parse().unwrap_or(0.0))))
+                    .collect(),
+                passives: between(a, r#"<p class="pr-pass">"#, &["</p>"])
+                    .map(|p| {
+                        regex!(r"(?s)<span[^>]*>(.*?)</span>")
+                            .captures_iter(p)
+                            .map(|c| {
+                                let t = text(&c[1]);
+                                let (k, v) = t.split_once(' ').unwrap_or((&t, ""));
+                                format!("{} {v}", short(k).to_uppercase()).trim().to_string()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                rerolls: regex!(r"Rolled again (\d+) times?").captures(a).and_then(|r| r[1].parse().ok()).unwrap_or(0),
+                born: regex!(r"hatched with (\d+), (\d+) and (\d+)")
+                    .captures(a)
+                    .map(|b| ["HP", "ATK", "DEF"].iter().zip(1..).map(|(k, i)| (k.to_string(), b[i].parse().unwrap_or(0.0))).collect())
+                    .unwrap_or_default(),
+                alpha: a.contains("An alpha pal"),
+            })
+        })
+        .collect()
+}
+
+/// A profile with pal links (its box, its duels) but no box read is one Augur no longer recognises; a player with no
+/// pals yet has none.
+pub fn roster_shape(page: &str, pals: &[BoxPal]) -> Shape {
+    if !pals.is_empty() {
+        Shape::Read
+    } else if page.contains(r#"id="pals""#) || page.contains(r#"href="/pal/"#) {
+        Shape::Unrecognised
+    } else {
+        Shape::Empty
+    }
+}
+
 pub fn roster(user_key: &str) -> Result<Vec<BoxPal>> {
-    Ok(parse_roster(&fetch(&format!("{BASE}/u/{user_key}"))?))
+    let page = fetch(&format!("{BASE}/u/{user_key}"))?;
+    let pals = parse_roster(&page);
+    health::saw(Reader::PlayerBox, roster_shape(&page, &pals));
+    Ok(pals)
 }
 
 /// Your own box, signed in: with each pal's id for its reroll panel.
 pub fn own_roster(user_key: &str, cookie: &str) -> Result<Vec<BoxPal>> {
-    Ok(parse_roster(&fetch_once(&format!("{BASE}/u/{user_key}"), Some(cookie))?))
+    let page = fetch_once(&format!("{BASE}/u/{user_key}"), Some(cookie))?;
+    let pals = parse_roster(&page);
+    health::saw(Reader::OwnBox, roster_shape(&page, &pals));
+    Ok(pals)
 }
 
 // --- rerolling a pal's IVs (/reroll, your own pals, signed in) ---
@@ -898,6 +1102,45 @@ fn urlencoding(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
 }
 
+// --- signed in or not ---
+
+/// What a page says about the sign-in it was read with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Session {
+    SignedIn,
+    SignedOut,
+    /// neither: the site's header has changed (or the page is an error page), so the sign-in is left as it was
+    #[default]
+    Unknown,
+}
+
+impl Session {
+    pub fn words(self) -> &'static str {
+        match self {
+            Session::SignedIn => "signed in",
+            Session::SignedOut => "signed out",
+            Session::Unknown => "neither signed in nor out",
+        }
+    }
+}
+
+/// Whether the page was shown signed in, from several signs that don't depend on each other, so a redesign that
+/// drops one isn't taken for a lapsed sign-in: the sign-out form, your balance in the header, your picks list.
+/// Signed out is a sign-in link with none of them. (Until December 2026 Augur went by the picks list alone, and
+/// the site's new profile page read as signed out.)
+pub fn session_of(page: &str) -> Session {
+    let signed_in =
+        page.contains(r#"action="/logout""#) || regex!(r##"href="/u/[^"#]+#balance""##).is_match(page) || page.contains(r#"id="bets""#);
+    if signed_in {
+        Session::SignedIn
+    } else if page.contains(r#"href="/login"#) {
+        Session::SignedOut
+    } else {
+        Session::Unknown
+    }
+}
+
 // --- your picks (/u/<name>?bp=<page>#bets, only shown when signed in) ---
 
 /// One of your bets as the picks list shows it.
@@ -919,6 +1162,11 @@ pub struct Pick {
     pub result: Option<i64>,
     /// "5h ago": the list has no dates
     pub ago: String,
+    /// read from the list as it's been since December 2026, which names who you picked but not their side: until
+    /// `bets::orient` sets the sides from the stored duel, "home" is the side you picked and the pals are guessed
+    /// from their pictures
+    #[serde(skip)]
+    pub by_pick: bool,
 }
 
 /// A page of the picks list. The site shows 5 a page, newest first, and has no other way to list them.
@@ -928,10 +1176,28 @@ pub struct PicksPage {
     pub page: u32,
     pub pages: u32,
     pub total: u64,
+    /// picks a page: 5 in the older list, 20 since December 2026
+    #[serde(default)]
+    pub per_page: u64,
 }
 
-/// None when the page has no picks list: it's only there when signed in.
+/// Your picks list, in either layout. None when the page has none it can read: it's only there when signed in (and
+/// `session_of` says whether it was), so None on a signed-in page is a list Augur no longer recognises.
 pub fn parse_picks(page: &str) -> Option<PicksPage> {
+    listed_picks(page).or_else(|| picks_by_pick(page))
+}
+
+/// What reading the picks list made of a page.
+pub fn picks_shape(page: &str, picks: Option<&PicksPage>) -> Shape {
+    match (picks, session_of(page)) {
+        (Some(_), _) => Shape::Read,
+        (None, Session::SignedIn) => Shape::Unrecognised,
+        (None, _) => Shape::Empty,
+    }
+}
+
+/// The list as it was until December 2026: five a page, each row with both sides.
+fn listed_picks(page: &str) -> Option<PicksPage> {
     let sect = between(page, r#"<section class="panel" id="bets">"#, &["</section>"])?;
     let counts = regex!(r#"<span class="muted">([\d,]+)-([\d,]+) of ([\d,]+)</span>"#).captures(sect);
     let n = |c: &regex::Captures, i: usize| c[i].replace(',', "").parse::<u64>().unwrap_or(0);
@@ -983,6 +1249,7 @@ pub fn parse_picks(page: &str) -> Option<PicksPage> {
                 stake: fig("Credits")?.parse().ok()?,
                 result: fig("Result").and_then(|r| r.parse().ok()),
                 ago: regex!(r#"<span class="dl-when">(.*?)</span>"#).captures(row).map(|c| squash(&c[1])).unwrap_or_default(),
+                by_pick: false,
             })
         })
         .collect();
@@ -991,7 +1258,64 @@ pub fn parse_picks(page: &str) -> Option<PicksPage> {
         page: at.as_ref().and_then(|c| c[1].parse().ok()).unwrap_or(1),
         pages: at.as_ref().and_then(|c| c[2].parse().ok()).unwrap_or(1),
         total,
+        per_page: crate::bets::PER_PAGE,
     })
+}
+
+/// The list since December 2026 (`<section class="pr-picks" id="bets">`): 20 a page, each row "Picked player-03,
+/// against player-41, 3d ago" with the duel's link, the two pals' pictures (theirs first, then your pick's) and what
+/// it made (right) or lost (wrong). It doesn't say the stake: a loss is the stake lost, and a win's is 0 here
+/// (`bets::orient` takes it from Augur's own bet when it made one).
+fn picks_by_pick(page: &str) -> Option<PicksPage> {
+    let sect = between(page, r#"id="bets""#, &["</section>"])?;
+    let (first, to, total) = pager(sect).unwrap_or((1, 0, 0));
+    let rows: Vec<&str> = sect.split("<li").skip(1).filter(|r| r.contains("/duel/")).collect();
+    let picks: Vec<Pick> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| {
+            let picked = regex!(r#"(?s)Picked <a[^>]*>(.*?)</a>"#).captures(row).map(|c| text(&c[1]))?;
+            let against = regex!(r#"(?s)against <a[^>]*>(.*?)</a>"#).captures(row).map(|c| text(&c[1]))?;
+            let pals: Vec<String> = regex!(r"/img/pals/([a-z0-9-]+)\.webp").captures_iter(row).map(|c| c[1].to_string()).collect();
+            let named = |slug: &str| {
+                let word = |w: &str| {
+                    let mut c = w.chars();
+                    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+                };
+                slug.split('-').map(word).collect::<Vec<_>>().join(" ")
+            };
+            let result: Option<i64> = regex!(r#"<b class="is-[wl]">([^<]*)</b>"#)
+                .captures(row)
+                .and_then(|c| text(&c[1]).replace([',', '+'], "").replace('\u{2212}', "-").parse().ok());
+            let won = result.map(|r| r > 0 || row.contains("<small>right</small>"));
+            Some(Pick {
+                seq: (total + 1).saturating_sub(first + i as u64),
+                duel_id: regex!(r#"href="/duel/(\d+)""#).captures(row).and_then(|c| c[1].parse().ok()),
+                home_owner: picked,
+                away_owner: against,
+                home_pal: pals.get(1).map(|p| named(p)).unwrap_or_default(),
+                away_pal: pals.first().map(|p| named(p)).unwrap_or_default(),
+                backed: "home".into(),
+                winner: won.map(|w| if w { "home" } else { "away" }.into()),
+                stake: result.filter(|r| *r < 0).map_or(0, |r| r.unsigned_abs()),
+                result,
+                ago: regex!(r#"(?s)</a>,\s*(.*?)</small>"#).captures(row).map(|c| squash(&c[1])).unwrap_or_default(),
+                by_pick: true,
+            })
+        })
+        .collect();
+    // picks to read and none read: not a list Augur knows
+    if picks.is_empty() && (total > 0 || !rows.is_empty()) {
+        return None;
+    }
+    let at = |dir: &str| {
+        Regex::new(&format!(r#"data-pg="{dir}" href="[^"]*[?&]bp=(\d+)"#)).unwrap().captures(sect).and_then(|c| c[1].parse::<u32>().ok())
+    };
+    let page = at("prev").map(|p| p + 1).or(at("next").map(|n| n.saturating_sub(1))).unwrap_or(1).max(1);
+    // the last page can be short: the page size is a full page's
+    let per_page = if at("next").is_some() || page == 1 { to.saturating_sub(first) + 1 } else { (first - 1) / (page as u64 - 1) };
+    let pages = if per_page > 0 { total.div_ceil(per_page) as u32 } else { page }.max(page);
+    Some(PicksPage { picks, page, pages, total, per_page })
 }
 
 /// Your balance from the signed-in page header ("248k credits"), to the nearest thousand when that's all it shows.
@@ -1052,6 +1376,9 @@ pub struct AccountPage {
 /// A category of titles on the profile's every-title list ("In the pit", "Predictions").
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct TitleGroup {
+    /// the site's name for it in links (`?tg=pit`), since December 2026: each group's titles are a page of their own
+    #[serde(default)]
+    pub key: String,
     pub name: String,
     /// the category's one-line blurb
     pub about: String,
@@ -1115,7 +1442,200 @@ pub struct Quest {
     pub about: String,
 }
 
+/// Your profile, in either layout: the older page's panels, or (since December 2026) its record, predictions,
+/// purse and titles. The new page lists one group of titles at a time (`?tg=<key>`): the others' titles come from
+/// reading those pages and `merge_titles`.
 pub fn parse_account(page: &str) -> AccountPage {
+    let panels = panel_account(page);
+    if panels != AccountPage::default() {
+        return panels;
+    }
+    profile_account(page)
+}
+
+/// What reading your profile made of a signed-in page.
+pub fn account_shape(a: &AccountPage) -> Shape {
+    if a.balance.is_some() || !a.panels.is_empty() {
+        Shape::Read
+    } else {
+        Shape::Unrecognised
+    }
+}
+
+/// What reading your titles made of a page.
+pub fn titles_shape(page: &str, a: &AccountPage) -> Shape {
+    if a.titles_earned.is_some() || !a.groups.is_empty() {
+        Shape::Read
+    } else if session_of(page) == Session::SignedIn {
+        Shape::Unrecognised
+    } else {
+        Shape::Empty
+    }
+}
+
+/// Adds another group page's titles (`from`, a `?tg=<key>` page) to `into`: that group's list, and its earned titles
+/// to the earned ones.
+pub fn merge_titles(into: &mut AccountPage, from: &AccountPage) {
+    for g in from.groups.iter().filter(|g| !g.titles.is_empty()) {
+        if let Some(mine) = into.groups.iter_mut().find(|m| !m.key.is_empty() && m.key == g.key) {
+            mine.titles.clone_from(&g.titles);
+        }
+        for t in g.titles.iter().filter(|t| t.earned) {
+            if !into.titles.iter().any(|b| b.name == t.name) {
+                into.titles.push(TitleBadge {
+                    icon: t.icon.clone(),
+                    name: t.name.clone(),
+                    about: t.about.clone(),
+                    rare: false,
+                    times: None,
+                });
+            }
+        }
+    }
+}
+
+/// The profile page since December 2026.
+fn profile_account(page: &str) -> AccountPage {
+    let mut out = AccountPage {
+        balance: between(page, r#"id="balance""#, &["</section>"])
+            .and_then(|b| regex!(r"<b>([\d,]+)</b>").captures(b))
+            .and_then(|c| c[1].replace(',', "").parse().ok()),
+        ..Default::default()
+    };
+    let stat = |label: &str, value: &str, tone: &str| (label.to_string(), value.to_string(), tone.to_string());
+    if let Some(r) = between(page, r#"id="record""#, &[r#"<section class="pr-purse""#, "</section>"]) {
+        let mut stats = vec![];
+        let n = |re: &Regex| re.captures(r).map(|c| c[1].to_string());
+        if let Some(v) = n(regex!(r"<b>([\d,]+)</b><span>duels")) {
+            stats.push(stat("Duels", &v, ""));
+        }
+        if let Some(v) = n(regex!(r"Won ([\d,]+)")) {
+            stats.push(stat("Wins", &v, "good"));
+        }
+        if let Some(v) = n(regex!(r"Lost ([\d,]+)")) {
+            stats.push(stat("Losses", &v, "bad"));
+        }
+        // newest first on the page; the panel keeps them oldest first
+        let mut form: Vec<bool> = between(r, r#"class="pr-form""#, &["</p>"])
+            .map(|f| regex!(r#"<i\s+class="is-([wl])">"#).captures_iter(f).map(|c| &c[1] == "w").collect())
+            .unwrap_or_default();
+        form.reverse();
+        if !stats.is_empty() {
+            out.panels.push(Panel { title: "Duel record".into(), stats, form });
+        }
+    }
+    if let Some(p) = between(page, r#"id="picks""#, &["</section>"]) {
+        let mut stats = vec![];
+        if let Some(c) = regex!(r"<b>(\d+%)<small>right</small>").captures(p) {
+            stats.push(stat("Hit rate", &c[1], ""));
+        }
+        for c in regex!(r#"(?s)<dt>(.*?)</dt><dd(?: class="is-([wl])")?>(.*?)</dd>"#).captures_iter(p) {
+            let label = text(&c[1]);
+            // the older page's names, which the You tab lays out
+            let label = if label == "Picks decided" { "Picks".to_string() } else { label };
+            let tone = match c.get(2).map(|m| m.as_str()) {
+                Some("w") => "good",
+                Some("l") => "bad",
+                _ => "",
+            };
+            stats.push(stat(&label, &text(&c[3]), tone));
+        }
+        if !stats.is_empty() {
+            out.panels.push(Panel { title: "Predictions".into(), stats, form: vec![] });
+        }
+    }
+    if let Some(c) = regex!(r#"(?s)<section class="pr-odd[^"]*">(.*?)</section>"#).captures(page) {
+        // "<b>228</b> eggs hatched", "Also: <b>2</b> zergs called, <b>1</b> blessing, <b>2</b> gifts given."
+        let stats: Vec<_> = regex!(r"<b>([\d,]+)</b>\s*([a-z]+)")
+            .captures_iter(&c[1])
+            .map(|m| {
+                let mut w = m[2].to_string();
+                if !w.ends_with('s') {
+                    w.push('s');
+                }
+                stat(&(w[..1].to_uppercase() + &w[1..]), &m[1], "")
+            })
+            .collect();
+        if !stats.is_empty() {
+            out.panels.push(Panel { title: "Chaos & spending".into(), stats, form: vec![] });
+        }
+    }
+    let Some(t) = between(page, r#"id="titles""#, &["</section>"]) else { return out };
+    out.titles_earned = regex!(r"<b>(\d+)<small>of (\d+)</small>").captures(t).and_then(|c| Some((c[1].parse().ok()?, c[2].parse().ok()?)));
+    let item = |li: &str| {
+        let name = regex!(r"(?s)<b>(.*?)</b>").captures(li).map(|c| text(&c[1])).unwrap_or_default();
+        let about = regex!(r"(?s)<span>(.*?)</span>").captures(li).map(|c| text(&c[1])).unwrap_or_default();
+        let em = regex!(r"(?s)<em>(.*?)</em>").captures(li).map(|c| c[1].to_string()).unwrap_or_default();
+        (name, about, em)
+    };
+    let list = |class: &str| -> Vec<String> {
+        between(t, &format!(r#"<ul class="{class}">"#), &["</ul>"])
+            .map(|u| u.split("<li").skip(1).map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    out.titles = list("pr-rare")
+        .iter()
+        .map(|li| {
+            let (name, about, _) = item(li);
+            TitleBadge { icon: String::new(), name, about, rare: true, times: None }
+        })
+        .collect();
+    out.closest = between(t, r#"<div class="pr-near">"#, &["</ul>"])
+        .map(|u| {
+            u.split("<li")
+                .skip(1)
+                .filter_map(|li| {
+                    let (name, about, em) = item(li);
+                    let c = regex!(r"([\d,]+) of ([\d,]+)").captures(&em)?;
+                    Some(Quest {
+                        icon: String::new(),
+                        name,
+                        have: c[1].replace(',', "").parse().ok()?,
+                        need: c[2].replace(',', "").parse().ok()?,
+                        about,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let shown: Vec<Title> = list("pr-set")
+        .iter()
+        .map(|li| {
+            let (name, about, em) = item(li);
+            let holders: Vec<String> = regex!(r"(?s)<a [^>]*>(.*?)</a>").captures_iter(&em).map(|a| text(&a[1])).collect();
+            Title {
+                kind: if em.contains("Held by") { TitleKind::Crown } else { TitleKind::Plain },
+                icon: String::new(),
+                earned: li.starts_with(r#" class="is-got"#),
+                progress: regex!(r"([\d,]+) of ([\d,]+)")
+                    .captures(&text(&em))
+                    .and_then(|c| Some((c[1].replace(',', "").parse().ok()?, c[2].replace(',', "").parse().ok()?))),
+                status: text(&em),
+                name,
+                about,
+                steps: vec![],
+                holders,
+            }
+        })
+        .collect();
+    out.groups = list("pr-grp")
+        .iter()
+        .filter_map(|li| {
+            let key = regex!(r"[?&](?:amp;)?tg=([a-z0-9_-]+)").captures(li).map(|c| c[1].to_string())?;
+            let earned =
+                regex!(r"<b>(\d+)<small>of (\d+)</small>").captures(li).and_then(|c| Some((c[1].parse().ok()?, c[2].parse().ok()?)));
+            let name = regex!(r"(?s)</span><b>(.*?)</b>").captures(li).map(|c| text(&c[1])).unwrap_or_else(|| key.clone());
+            let current = li.contains(r#"aria-current="true""#);
+            Some(TitleGroup { key, name, about: String::new(), earned, titles: if current { shown.clone() } else { vec![] } })
+        })
+        .collect();
+    let mine = out.clone();
+    merge_titles(&mut out, &mine);
+    out
+}
+
+/// The profile page as it was until December 2026: a `<section class="panel">` each.
+fn panel_account(page: &str) -> AccountPage {
     let mut out = AccountPage::default();
     for sect in regex!(r#"(?s)<section class="panel[^"]*"[^>]*>(.*?)</section>"#).captures_iter(page) {
         let body = &sect[1];
@@ -1203,7 +1723,7 @@ fn parse_title_groups(body: &str) -> Vec<TitleGroup> {
                 .enumerate()
                 .map(|(i, &(at, class))| parse_title(class, &cat[at..starts.get(i + 1).map_or(cat.len(), |n| n.0)]))
                 .collect();
-            Some(TitleGroup { name, about, earned, titles })
+            Some(TitleGroup { key: String::new(), name, about, earned, titles })
         })
         .collect()
 }
@@ -1282,27 +1802,49 @@ pub struct Pet {
 }
 
 pub fn parse_pet(page: &str) -> Option<Pet> {
-    let name = regex!(r#"(?s)<h2 class="pt-name"[^>]*>(.*?)</h2>"#).captures(page).map(|c| text(&c[1]))?;
+    // the name's heading also says (to screen readers) its element and stage
+    let name = regex!(r#"(?s)<h2 class="pt-name[^"]*"[^>]*>(.*?)</h2>"#)
+        .captures(page)
+        .map(|c| text(&regex!(r#"(?s)<span class="sr-only">.*?</span>"#).replace_all(&c[1], "")))?;
     let path_html = between(page, r#"<ol class="pt-path""#, &["</ol>"]).unwrap_or("");
     let path = regex!(r#"(?s)<li class="([^"]*)"[^>]*>(.*?)</li>"#)
         .captures_iter(path_html)
         .map(|c| {
-            // "Potato, Tier D, Done": the stage is before the first comma
-            let label = regex!(r#"<span class="sr-only">([^<,]*)"#).captures(&c[2]).map(|l| text(&l[1])).unwrap_or_default();
+            // "Potato, Tier D, Done": the stage is before the first comma; since December 2026, its <strong>
+            let label = regex!(r"(?s)<strong>(.*?)</strong>")
+                .captures(&c[2])
+                .or_else(|| regex!(r#"<span class="sr-only">([^<,]*)"#).captures(&c[2]))
+                .map(|l| text(&l[1]))
+                .unwrap_or_default();
             (label, c[1].contains("is-done"), c[1].contains("is-now"))
         })
         .collect();
-    let passives = regex!(r#"(?s)<li class="pt-pass"[^>]*>(.*?)</li>"#)
+    let mut passives: Vec<String> = regex!(r#"(?s)<li class="pt-pass"[^>]*>(.*?)</li>"#)
         .captures_iter(page)
         .map(|c| squash(&regex!(r#"<span class="pt-passk">[^<]*</span>"#).replace(&c[1], "")))
         .collect();
+    if passives.is_empty() {
+        // "<strong>Blood of the Dragon</strong> Dragon damage +10%", as "Blood of the Dragon: Dragon damage +10%"
+        passives = between(page, r#"<ul class="pt-perks""#, &["</ul>"])
+            .map(|u| {
+                regex!(r"(?s)<li[^>]*><strong>(.*?)</strong>(.*?)</li>")
+                    .captures_iter(u)
+                    .map(|c| format!("{}: {}", text(&c[1]), squash(&c[2])))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
     let log = regex!(r#"(?s)<ul class="pt-log-l"[^>]*>(.*?)</ul>"#)
         .captures(page)
         .map(|l| {
             regex!(r#"(?s)<li[^>]*>(.*?)</li>"#)
                 .captures_iter(&l[1])
+                // "No fights yet today" and "Before today" are the list's own lines, not growth
+                .filter(|c| c[1].contains(r#"class="pt-lg-w""#))
                 .map(|c| {
-                    let gain = regex!(r"<b>([+\-]?\d+)</b>").captures(&c[1]).and_then(|g| g[1].parse().ok());
+                    let gain = regex!(r"<b>([+\-]?\d+)</b>|([+\-]?\d+) growth")
+                        .captures(&c[1])
+                        .and_then(|g| g.get(1).or(g.get(2))?.as_str().parse().ok());
                     let what = regex!(r#"<span class="pt-lg-w">(.*?)</span>"#).captures(&c[1]).map(|w| text(&w[1])).unwrap_or_default();
                     (gain, what)
                 })
@@ -1324,8 +1866,9 @@ pub struct Hall {
 }
 
 pub fn parse_hall(page: &str) -> Option<Hall> {
-    let sum = regex!(r"You have found <b>(\d+)</b> of (\d+)").captures(page)?;
-    let mut hall = Hall { found: sum[1].parse().ok()?, total: sum[2].parse().ok()?, ..Default::default() };
+    let sum = regex!(r"You have found <b>(\d+)</b> of (\d+)|<b>(\d+)</b> of (\d+) pals found").captures(page)?;
+    let n = |a: usize, b: usize| sum.get(a).or(sum.get(b)).and_then(|m| m.as_str().parse().ok());
+    let mut hall = Hall { found: n(1, 3)?, total: n(2, 4)?, ..Default::default() };
     for part in page.split(r#"<h2 class="hl-th">"#).skip(1) {
         let tier = regex!(r#"<span class="hl-tn">Tier (\w+)</span>"#).captures(part).map(|c| c[1].to_string()).unwrap_or_default();
         let stage = regex!(r#"<span class="hl-ts">([^<]*)</span>"#).captures(part).map(|c| text(&c[1])).unwrap_or_default();
@@ -1334,7 +1877,7 @@ pub fn parse_hall(page: &str) -> Option<Hall> {
         }
         let grid = part.split("</h2>").nth(1).unwrap_or("");
         for c in regex!(
-            r#"(?s)<li class="hl-t is-found">.*?/img/pals/([a-z0-9-]+)\.webp.*?<span class="hl-n">(.*?)</span>.*?<time datetime="([\d-]+)""#
+            r#"(?s)<li class="hl-t is-found[^"]*">.*?/img/pals/([a-z0-9-]+)\.webp.*?<span class="hl-n">(.*?)</span>.*?<time datetime="([\d-]+)""#
         )
         .captures_iter(grid)
         {
@@ -1346,10 +1889,23 @@ pub fn parse_hall(page: &str) -> Option<Hall> {
 
 /// Your pet and Hall pages, with the session cookie. None for a page the site didn't show (signed out).
 pub fn pet_and_hall(cookie: &str) -> Result<(Option<Pet>, Option<Hall>)> {
-    let pet = parse_pet(&fetch_once(&format!("{BASE}/pet"), Some(cookie))?);
+    let page = fetch_once(&format!("{BASE}/pet"), Some(cookie))?;
+    let pet = parse_pet(&page);
+    health::saw(Reader::Pet, signed_in_shape(&page, pet.is_some()));
     std::thread::sleep(Duration::from_millis(700));
-    let hall = parse_hall(&fetch_once(&format!("{BASE}/hall"), Some(cookie))?);
+    let page = fetch_once(&format!("{BASE}/hall"), Some(cookie))?;
+    let hall = parse_hall(&page);
+    health::saw(Reader::Hall, signed_in_shape(&page, hall.is_some()));
     Ok((pet, hall))
+}
+
+/// A page only you see: nothing read from it while it shows you signed in is a page Augur no longer recognises.
+fn signed_in_shape(page: &str, read: bool) -> Shape {
+    match (read, session_of(page)) {
+        (true, _) => Shape::Read,
+        (false, Session::SignedIn) => Shape::Unrecognised,
+        (false, _) => Shape::Empty,
+    }
 }
 
 /// A page of your picks, with the session cookie. Ok(None) when the site didn't show them (signed out).
@@ -1720,6 +2276,172 @@ mod tests {
         );
         assert_eq!(parse_kick_pic(r#"{"user":{"profile_pic":null}}"#), None);
         assert_eq!(parse_kick_pic("<html>blocked</html>"), None);
+    }
+
+    // --- the pages since the December 2026 redesign ---
+
+    #[test]
+    fn pal_page_duel_list() {
+        let pal = page("pal-foxparks.html");
+        let rows = duel_rows(&pal);
+        assert_eq!(rows.len(), 10);
+        // without a clip: this pal's side first, home and away unknown
+        let bare = &rows[0];
+        assert_eq!((bare.id, bare.when.as_str()), (Some(3573), "77d ago"));
+        assert_eq!((bare.sides[0].pal.as_str(), bare.sides[0].owner.as_str(), bare.sides[0].won), ("Foxparks", "player-20", true));
+        assert_eq!((bare.sides[1].pal.as_str(), bare.sides[1].side.as_str()), ("Tocotoco", ""));
+        // with one: both sides as the clip names them
+        let clipped: Vec<&DuelRow> = rows.iter().filter(|r| !r.sides[0].side.is_empty()).collect();
+        assert_eq!(clipped.len(), 2);
+        assert!(clipped.iter().all(|r| r.sides[0].side == "home" && r.sides[1].side == "away" && r.sides[0].won != r.sides[1].won));
+        assert!(rows.iter().all(|r| r.sides.iter().any(|s| s.pal == "Foxparks")));
+        assert_eq!(duel_rows_shape(&pal, &rows), Shape::Read);
+        assert!(more_pages(&pal), "an Older link: more pages");
+        assert_eq!(pager(&pal), Some((11, 20, 46)));
+        assert!(!more_pages(&page("pal-bushi-noct.html")) || regex!(r"Page (\d+) of (\d+)").is_match(&page("pal-bushi-noct.html")));
+    }
+
+    #[test]
+    fn new_species_page() {
+        let sp = parse_species(&page("pal-foxparks.html"), "foxparks");
+        assert_eq!((sp.pal.as_str(), sp.types.as_slice(), sp.power), ("Foxparks", &["fire".to_string()][..], Some(15)));
+        assert_eq!((sp.base_hp, sp.base_atk, sp.base_def), (Some(65), Some(75), Some(70)));
+        assert_eq!(sp.moves.len(), 8);
+        assert_eq!(
+            (sp.moves[0].name.as_str(), sp.moves[0].el.as_str(), sp.moves[0].power, sp.moves[0].lv),
+            ("Ignis Blast", "fire", 40.0, 1)
+        );
+        assert!(sp.moves.iter().any(|m| m.name == "Dragon Meteor" && m.el == "dragon" && m.power == 600.0 && m.lv == 70));
+        assert_eq!(sp.owners.len(), 10);
+        assert_eq!(species_shape(&sp), Shape::Read);
+        // the older page still reads
+        assert_eq!(species_shape(&parse_species(&page("pal-bushi-noct.html"), "bushi-noct")), Shape::Read);
+    }
+
+    #[test]
+    fn new_player_box() {
+        let pals = parse_roster(&page("player-box.html"));
+        assert_eq!(pals.len(), 12);
+        let w = &pals[0];
+        assert_eq!(
+            (w.pal.as_str(), w.slug.as_str(), w.power, w.types.as_slice()),
+            ("Warsect Terra", "warsect-terra", Some(71), &["ground".to_string()][..])
+        );
+        assert_eq!((w.stats["HP"], w.stats["ATK"], w.stats["DEF"]), ((7809.0, 64.0), (817.0, 100.0), (1111.0, 73.0)));
+        assert!(w.passives.is_empty() && w.id.is_none(), "someone else's box: no reroll ids");
+        let lapure = pals.iter().find(|p| p.pal == "Lapure Lux").unwrap();
+        assert_eq!(
+            (lapure.types.as_slice(), lapure.passives.as_slice()),
+            (&["neutral".to_string(), "electric".to_string()][..], &["ATK +10%".to_string()][..])
+        );
+        let vixy = pals.iter().find(|p| p.pal == "Vixy Noct").unwrap();
+        assert_eq!((vixy.rerolls, vixy.born["HP"], vixy.born["ATK"], vixy.born["DEF"]), (1, 45.0, 3.0, 22.0));
+        assert_eq!(vixy.passives, ["DEF +10%"], "kept the way the duel writes them");
+        assert!(pals.iter().any(|p| p.alpha));
+        assert_eq!(roster_shape(&page("player-box.html"), &pals), Shape::Read);
+        assert_eq!(roster_shape(&page("player-box.html"), &[]), Shape::Unrecognised, "pal links, no box read");
+        let own = parse_roster(&page("own-profile.html"));
+        assert_eq!((own.len(), own.iter().filter(|p| p.id.is_some()).count()), (12, 12), "your own box has each pal's reroll id");
+        assert_eq!(own[0].id.as_deref(), Some("00000000-0000-4000-8000-000000000001"));
+        let swee = own.iter().find(|p| p.pal == "Swee").unwrap();
+        assert_eq!(swee.passives, ["ATK +10%", "COOLDOWN \u{2212}30%"]);
+    }
+
+    #[test]
+    fn signed_in_or_out() {
+        assert_eq!(session_of(&page("own-profile.html")), Session::SignedIn);
+        assert_eq!(session_of(&page("picks-page-1.html")), Session::SignedIn, "the older page: the balance in the header");
+        assert_eq!(session_of(&page("player-box.html")), Session::SignedOut);
+        assert_eq!(session_of(&page("user-trongateslegacy.html")), Session::SignedOut);
+        assert_eq!(session_of("<html><body>Something went wrong</body></html>"), Session::Unknown, "an error page says neither");
+        // a redesigned picks list on a signed-in page: unrecognised, not signed out
+        let stripped =
+            page("own-profile.html").replace(r#"<ol class="pr-pks">"#, r#"<div class="pk-new">"#).replace("Picked <a", "You backed <a");
+        assert_eq!(session_of(&stripped), Session::SignedIn);
+        let picks = parse_picks(&stripped);
+        assert!(picks.is_none(), "{picks:?}");
+        assert_eq!(picks_shape(&stripped, None), Shape::Unrecognised);
+        assert_eq!(picks_shape(&page("player-box.html"), None), Shape::Empty);
+    }
+
+    #[test]
+    fn new_picks_list() {
+        let p = parse_picks(&page("own-profile.html")).unwrap();
+        assert_eq!((p.page, p.pages, p.total, p.per_page, p.picks.len()), (1, 3, 13, 5, 5));
+        let newest = &p.picks[0];
+        assert!(newest.by_pick);
+        assert_eq!((newest.seq, newest.duel_id, newest.ago.as_str()), (13, Some(9020), "5h ago"));
+        // "home" is the side picked until `bets::orient` reads the duel
+        assert_eq!((newest.home_owner.as_str(), newest.away_owner.as_str()), ("player-61", "player-66"));
+        assert_eq!((newest.home_pal.as_str(), newest.away_pal.as_str()), ("Lamball", "Cattiva"));
+        assert_eq!((newest.result, newest.winner.as_deref(), newest.stake), (Some(277), Some("home"), 0), "a win doesn't show its stake");
+        let lost = &p.picks[1];
+        assert_eq!((lost.result, lost.winner.as_deref(), lost.stake), (Some(-5000), Some("away"), 5000), "a loss is its stake");
+        let last = parse_picks(&page("picks-new-page-3.html")).unwrap();
+        assert_eq!((last.page, last.pages, last.per_page), (3, 3, 5), "a short last page keeps the page size");
+        assert_eq!(last.picks.iter().map(|p| p.seq).collect::<Vec<_>>(), [3, 2, 1]);
+        assert_eq!(parse_picks(&page("picks-new-page-2.html")).unwrap().picks.iter().map(|p| p.seq).collect::<Vec<_>>(), [8, 7, 6, 5, 4]);
+        assert_eq!(parse_balance(&page("own-profile.html")), Some(248_000));
+    }
+
+    #[test]
+    fn new_profile() {
+        let a = parse_account(&page("own-profile.html"));
+        assert_eq!((a.balance, a.titles_earned), (Some(248_120), Some((23, 52))));
+        assert_eq!(account_shape(&a), Shape::Read);
+        let titles: Vec<&str> = a.panels.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["Duel record", "Predictions", "Chaos & spending"]);
+        let record = &a.panels[0];
+        assert_eq!(record.stats[1], ("Wins".into(), "202".into(), "good".into()));
+        assert_eq!(record.form.len(), 10);
+        assert!(!record.form[9], "oldest first: the page's newest (a loss) is last");
+        let pred = &a.panels[1];
+        assert!(pred.stats.contains(&("Picks".into(), "13".into(), "".into())), "the older page's name for it");
+        assert!(pred.stats.contains(&("Hit rate".into(), "69%".into(), "".into())));
+        assert!(pred.stats.contains(&("Net".into(), "+4,310".into(), "good".into())));
+        assert_eq!(a.panels[2].stats[0], ("Eggs".into(), "228".into(), "".into()));
+        assert!(a.titles.iter().all(|t| t.rare) && a.titles.len() == 3, "the rarest three");
+        assert_eq!((a.closest[0].name.as_str(), a.closest[0].have, a.closest[0].need), ("All Nine", 7, 9));
+        assert_eq!(titles_shape(&page("own-profile.html"), &a), Shape::Read);
+    }
+
+    #[test]
+    fn new_title_groups() {
+        let t = parse_account(&page("own-titles.html"));
+        let keys: Vec<&str> = t.groups.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["pit", "betting", "collecting", "hatching", "chaos", "firsts", "tournaments"]);
+        assert_eq!((t.groups[1].name.as_str(), t.groups[1].earned), ("Predictions", Some((8, 16))));
+        let pit = &t.groups[0];
+        assert_eq!(pit.titles.len(), 9, "the group shown has its titles");
+        assert!(t.groups[1..].iter().all(|g| g.titles.is_empty()), "the others are pages of their own");
+        let top = &pit.titles[0];
+        assert_eq!((top.kind, top.earned, top.holders.as_slice()), (TitleKind::Crown, false, &["player-21".to_string()][..]));
+        assert!(pit.titles.iter().filter(|x| x.earned).count() == 6 && pit.titles.iter().any(|x| x.name == "Giant Slayer" && x.earned));
+        assert_eq!(t.titles.len(), 3 + 6, "the rarest, then the group's earned ones");
+        // another group's page adds its titles
+        let mut mine = parse_account(&page("own-profile.html"));
+        mine.groups = t.groups.iter().map(|g| TitleGroup { titles: vec![], ..g.clone() }).collect();
+        merge_titles(&mut mine, &t);
+        assert_eq!((mine.groups[0].titles.len(), mine.titles.len()), (9, 9));
+        merge_titles(&mut mine, &t);
+        assert_eq!(mine.titles.len(), 9, "merging twice adds nothing");
+    }
+
+    #[test]
+    fn new_pet_and_hall() {
+        let pet = parse_pet(&page("pet-new.html")).unwrap();
+        assert_eq!(pet.name, "Chillet Lux", "without the screen readers' element and stage");
+        assert_eq!(pet.path.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["Potato", "Teen", "Adult", "Elder", "Hero"]);
+        assert_eq!(pet.path[0], ("Potato".into(), false, true));
+        assert_eq!(pet.passives, ["Blood of the Dragon: Dragon damage +10%"]);
+        assert_eq!(pet.log.len(), 8, "the growth lines, not the list's own headings");
+        assert_eq!(pet.log[0], (Some(1), "Your pick: won as expected".into()));
+        assert!(pet.log.iter().any(|l| *l == (None, "Your pick: lost".into())));
+        let hall = parse_hall(&page("hall-new.html")).unwrap();
+        assert_eq!((hall.found, hall.total, hall.tiers.len(), hall.pals.len()), (12, 356, 5, 12));
+        assert_eq!(hall.tiers[4], ("S".into(), "Hero stage".into(), 1, 14));
+        assert_eq!(hall.pals[0], ("Cattiva".into(), "cattiva".into(), "D".into(), "2026-11-13".into()));
+        assert_eq!(signed_in_shape(&page("pet-new.html"), false), Shape::Unrecognised);
     }
 
     /// The fight about to start is next up until its pals are on screen, then the one after it is.

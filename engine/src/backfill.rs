@@ -8,6 +8,7 @@
 
 use crate::db;
 use crate::error::Error;
+use crate::health::{self, Reader, Shape};
 use crate::site;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -167,7 +168,12 @@ pub fn species(conn: &Connection, pacer: &mut Pacer, ctl: &Control, refresh: boo
             continue;
         }
         if let Some(sp) = pacer.get(&format!("{}/pal/{slug}", site::BASE), |page| site::parse_species(page, slug), ctl, &mut p) {
-            db::save_species(conn, &sp)?;
+            let shape = site::species_shape(&sp);
+            health::saw(Reader::Species, shape);
+            // a page Augur no longer recognises would blank the stats it has
+            if shape == Shape::Read {
+                db::save_species(conn, &sp)?;
+            }
         }
         if pacer.gave_up {
             break;
@@ -267,6 +273,7 @@ fn fetch_duels(
             continue;
         }
         if let Some(d) = pacer.get(&format!("{}/duel/{id}?show=1", site::BASE), site::parse_duel, ctl, &mut p) {
+            health::saw(Reader::DuelPage, site::duel_shape(&d));
             if d.home_pal.is_some() || !d.hits.is_empty() {
                 db::save_duel(conn, id, &d)?;
             }

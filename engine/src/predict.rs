@@ -1,6 +1,7 @@
 //! A whole prediction from the live state: the model's pick plus everything the screens and the chat lines show.
 
 use crate::db::{self, CallFighter, NewCall};
+use crate::health::{self, Reader};
 use crate::model::{self, Fighter, Score, Settings, StatLine};
 use crate::site::{self, DuelRow, Rivalry, State, StateSide, Tale};
 use crate::voices;
@@ -68,6 +69,10 @@ pub struct Prediction {
     pub reason: String,
     pub lines: [String; 5],
     pub settings: Settings,
+    /// lookups the call went without because palduels.com changed the page they read ("pal pages' duel lists"):
+    /// `health` has them
+    #[serde(default)]
+    pub missing: Vec<String>,
 }
 
 impl Prediction {
@@ -124,6 +129,7 @@ pub fn hidden_moves(pal: &str, slug: &str, listed: &[String], db_path: &Path, n:
     let Ok(page) = site::fetch(&format!("{}/pal/{slug}?p=1", site::BASE)) else { return HiddenMoves::default() };
     let recent: Vec<(u64, String)> = site::duel_rows(&page)
         .into_iter()
+        // a pal page's row without a clip doesn't say which side was home: the duel does
         .filter_map(|r| Some((r.id?, r.sides.iter().find(|s| s.pal == pal)?.side.clone())))
         .take(n)
         .collect();
@@ -143,6 +149,15 @@ pub fn hidden_moves(pal: &str, slug: &str, listed: &[String], db_path: &Path, n:
                 }
                 Err(_) => continue,
             },
+        };
+        let me = if me.is_empty() {
+            match (duel.home_pal.as_deref() == Some(pal), duel.away_pal.as_deref() == Some(pal)) {
+                (true, false) => "home".to_string(),
+                (false, true) => "away".to_string(),
+                _ => continue,
+            }
+        } else {
+            me
         };
         for h in duel.hits.iter().filter(|h| h.side == me) {
             total += h.pct;
@@ -431,7 +446,17 @@ pub fn predict(state: &State, opts: &Options) -> Option<Prediction> {
         reason: reason.into(),
         lines,
         settings: opts.settings.clone(),
+        missing: if opts.lookups { missing_lookups() } else { vec![] },
     })
+}
+
+/// The pages a call's lookups read that `health` says palduels.com has changed, as the call names them.
+pub fn missing_lookups() -> Vec<String> {
+    [Reader::PalDuels, Reader::Rivalry, Reader::PlayerBox, Reader::DuelPage, Reader::Species]
+        .into_iter()
+        .filter(|r| health::is_broken(*r))
+        .map(|r| r.page().to_string())
+        .collect()
 }
 
 /// The plain-text report the command-line `augur predict` prints: the pick first, then the five chat lines.
@@ -449,6 +474,9 @@ pub fn report(p: &Prediction) -> String {
     )];
     out.extend(p.lines.iter().cloned());
     out.push(String::new());
+    if !p.missing.is_empty() {
+        out.push(format!("  went without what palduels.com changed: {}", p.missing.join(", ")));
+    }
     // the site hid a side's stats until the bell: say where Augur got them
     for s in [&p.home, &p.away] {
         if !s.stats_from.is_empty() && s.stats_from != "shown" {

@@ -470,6 +470,9 @@ pub fn fixture_data() -> Value {
             }],
         },
         "account": { "signed_in": true, "name": "trongateslegacy" },
+        // every page read as Augur expects (the "site changed" test swaps in a changed one)
+        "site_health": [],
+        "site_check": [],
         "you_view": views::you_view(&conn, &StakeSettings::default()).unwrap(),
         "start_fresh": null,
         // up to date, and (swapped in by the "updates" page and the tray test) a new version downloaded and ready
@@ -2079,6 +2082,93 @@ fn tray_popover_warns_when_the_sign_in_expired() {
     // working, it says nothing
     let ok = render(serve("tray.html", &fixture_data(), &TRAY_SESSION_DRIVER.replace("'expired'", "'ok'")), "tray-session-ok", None);
     assert!(!ok["tray"].as_str().unwrap().to_lowercase().contains("sign-in expired"), "{}", ok["tray"]);
+}
+
+/// palduels.com changed pages Augur reads: a gold bar over every tab naming them and what goes without, a red dot on
+/// Settings, Settings › Account saying since when, the popover's card, and the call that's up saying what it went
+/// without. Ends on Settings › Account for the screenshot.
+const SITE_DRIVER: &str = r#"
+const changed = (page, used_for) => ({ reader: null, page, used_for, ok_at: null, broken_since: Date.now() - 2 * 3600000, misses: 3, last: 'unrecognised' });
+DATA.site_health = [changed("pal pages' duel lists", "the pals' head-to-head and hidden moves in calls"), changed("players' pal boxes", 'stats for a side the site hides until the bell'),
+  { reader: null, page: 'the live state', used_for: 'every call', ok_at: Date.now(), broken_since: null, misses: 0, last: 'read' }];
+DATA.live.detail.missing = ["pal pages' duel lists", "players' pal boxes"];
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 60 && !window.augur; i++) await sleep(100);
+  await sleep(300);
+  const out = { bar: document.getElementById('sitebar')?.innerText || '', dot: document.querySelector('.nav.gear').classList.contains('dot-bad') };
+  await window.augur.show('live');
+  await sleep(300);
+  out.live = document.getElementById('main').innerText;
+  window.augur.state.settingsPage = 'account';
+  await window.augur.show('settings');
+  await sleep(300);
+  out.account = document.getElementById('main').innerText;
+  out.check = !!document.getElementById('sitecheck');
+  out.errors = window.__errors;
+  document.getElementById('report').textContent = JSON.stringify(out);
+})();
+"#;
+
+#[test]
+fn a_changed_site_page_shows_everywhere() {
+    if !have_chrome() {
+        return;
+    }
+    let shots = std::env::var_os("AUGUR_UI_SHOTS").map(PathBuf::from);
+    let r = render(serve("index.html", &fixture_data(), SITE_DRIVER), "site", shots.as_deref().map(|f| (f, "site")));
+    assert_eq!(r["errors"], json!([]), "script errors: {}", r["errors"]);
+    let bar = r["bar"].as_str().unwrap().to_lowercase();
+    assert!(
+        bar.contains("palduels.com changed 2 pages augur reads") && bar.contains("2h ago") && bar.contains("hidden moves in calls"),
+        "{bar}"
+    );
+    assert_eq!(r["dot"], json!(true));
+    let live = r["live"].as_str().unwrap().to_lowercase();
+    assert!(
+        live.contains("without pal pages’ duel lists, players’ pal boxes")
+            || live.contains("without pal pages' duel lists, players' pal boxes"),
+        "{live}"
+    );
+    let account = r["account"].as_str().unwrap().to_lowercase();
+    assert!(account.contains("changed: pal pages' duel lists, since 2h ago") && r["check"] == json!(true), "{account}");
+    // all read: no bar, and Settings says so
+    let ok = render(
+        serve(
+            "index.html",
+            &fixture_data(),
+            &SITE_DRIVER
+                .replace("DATA.site_health = [changed", "DATA.site_health = [].concat([changed")
+                .replace("last: 'read' }];", "last: 'read' }]).slice(2);"),
+        ),
+        "site-ok",
+        None,
+    );
+    assert_eq!(ok["errors"], json!([]), "script errors: {}", ok["errors"]);
+    assert_eq!(ok["bar"], json!(""));
+    assert!(ok["account"].as_str().unwrap().to_lowercase().contains("all recognised"), "{}", ok["account"]);
+}
+
+/// The same in the popover: a gold card naming the page, with Details.
+#[test]
+fn tray_popover_says_when_the_site_changed() {
+    if !have_chrome() {
+        return;
+    }
+    let driver = r#"
+DATA.site_health = [{ reader: null, page: "players' pal boxes", used_for: 'stats for a side the site hides until the bell', ok_at: null, broken_since: 1, misses: 1, last: 'unrecognised' }];
+(async () => {
+  document.body.style.width = '340px';
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 60 && !window.augur; i++) await sleep(100);
+  await sleep(200);
+  document.getElementById('report').textContent = JSON.stringify({ tray: document.getElementById('pop').innerText, fix: !!document.getElementById('sitefix'), errors: window.__errors });
+})();
+"#;
+    let r = render_at(serve("tray.html", &fixture_data(), driver), "tray-site", None, (340, 640));
+    assert_eq!(r["errors"], json!([]), "script errors: {}", r["errors"]);
+    let t = r["tray"].as_str().unwrap().to_lowercase();
+    assert!(t.contains("palduels.com changed players' pal boxes") && r["fix"] == json!(true), "{t}");
 }
 
 /// You › Pals after keeping a new roll while the site's box still shows the old one: the card shows the kept IVs

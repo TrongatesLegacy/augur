@@ -530,6 +530,8 @@ pub struct CallDetail {
     pub slugs: [String; 2],
     /// where each side's stats came from ("shown", "from their box", "guessed (…)"); empty when not recorded
     pub stats_from: [String; 2],
+    /// for a call that's up: the lookups it went without because palduels.com changed their pages
+    pub missing: Vec<String>,
     /// some stats were hidden until the bell and guessed
     pub estimated: bool,
     /// the chat command Augur suggested, e.g. !h 2300
@@ -836,6 +838,7 @@ pub fn call_detail(conn: &Connection, id: i64, staking: &StakeSettings) -> R<Opt
     Ok(Some(CallDetail {
         slugs: [slug(&call.home_pal)?, slug(&call.away_pal)?],
         stats_from: split_stats_from(stats_from.as_deref().unwrap_or("")),
+        missing: vec![],
         estimated,
         stake_cmd: stake_cmd.filter(|c| !c.is_empty()),
         model: model_call(&call, &s),
@@ -891,6 +894,7 @@ pub fn live_detail(p: &Prediction, stake: Option<&Stake>) -> CallDetail {
     CallDetail {
         slugs: [slug(&p.home), slug(&p.away)],
         stats_from: [p.home.stats_from.clone(), p.away.stats_from.clone()],
+        missing: p.missing.clone(),
         estimated: p.estimated(),
         stake_cmd: stake.map(|st| st.command.clone()).filter(|c| !c.is_empty()),
         settings: Some(s.clone()),

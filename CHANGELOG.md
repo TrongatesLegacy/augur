@@ -2,7 +2,10 @@
 
 Augur is in beta, so versions start with 0. Every update raises the last number (0.1.0 → 0.1.1 → 0.1.2 …). The middle number only goes up for a big milestone. Version 1.0 will be the first finished release.
 
-## 0.1.48 (current)
+## 0.1.49 (current)
+- Stays signed in after PalDuels' redesign, reads its new pages, and says when a page it reads has changed
+
+## 0.1.48
 - A bet's profit breakdown opens as a card instead of a tooltip
 - Wayne's World joins the chat lines in place of Daffy Duck, and every voice has four times the wordings
 - Say clearly when the PalDuels sign-in has expired

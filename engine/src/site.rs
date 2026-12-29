@@ -225,10 +225,10 @@ impl State {
 pub type Sides<T> = HashMap<String, T>;
 
 /// Each side's pal rank from the duel up (the state's arena): its card's "Tier C - ranked 154 of 357 species,
-/// power 55/100".
+/// power 55/100". After a K.O. the loser's card carries more attributes after its class (`data-kill`).
 pub fn parse_pal_ranks(arena: &str) -> Sides<PalRank> {
     let mut out = Sides::new();
-    for card in regex!(r#"(?s)<article class="pal duel-pal duel-(home|away)[^"]*">(.*?)</article>"#).captures_iter(arena) {
+    for card in regex!(r#"(?s)<article class="pal duel-pal duel-(home|away)[^"]*"[^>]*>(.*?)</article>"#).captures_iter(arena) {
         if let Some(t) = regex!(r#"title="Tier (\w+) - ranked (\d+) of (\d+) species, power (\d+)/100""#).captures(&card[2]) {
             let n = |i: usize| t[i].parse().unwrap_or(0);
             out.entry(card[1].to_string()).or_insert(PalRank { tier: t[1].to_string(), rank: n(2), of: n(3), power: n(4) });
@@ -1991,6 +1991,14 @@ mod tests {
         let skills = parse_skills(&s.skills.unwrap());
         assert_eq!(skills["home"].len(), 8);
         assert!(skills["away"].iter().any(|m| m.name == "Diamond Rain" && m.power == 600.0 && m.el == "ice"));
+    }
+
+    /// Straight after a K.O. the loser's card has a `data-kill` attribute; its rank is still read.
+    #[test]
+    fn pal_ranks_after_ko() {
+        let ranks = parse_pal_ranks(&page("arena-after-ko.html"));
+        assert_eq!(ranks["home"], PalRank { tier: "C".into(), rank: 236, of: 357, power: 38 });
+        assert_eq!(ranks["away"], PalRank { tier: "C".into(), rank: 228, of: 357, power: 40 });
     }
 
     #[test]
